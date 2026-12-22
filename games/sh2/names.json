@@ -1,0 +1,10 @@
+{
+ "_doc": "Our own names for work RAM in the generated C (engine/tools/recompiler/readable.py): $FFxxxx by its low word. Only what this project established itself (its tools and runtime rely on these: teleport_cover.py, level_starts.py, ps_poll.c); the community disassemblies stay maps, never a source of names.",
+ "ram": {
+  "F600": "GAME_MODE",
+  "FE04": "LEVEL_FRAMES",
+  "FE10": "ZONE",
+  "FE11": "ACT",
+  "FE12": "LIVES"
+ }
+}

@@ -58,7 +58,7 @@ switch:
 	                                        | copied stub - nothing on it has to survive the switch
 	.ifdef	SPIN
 	move.b	#0x80, 0xA12003                 | program RAM bank 2 (Sonic's art, the load screen's frames)
-	jsr	0x034400                        | the load screen (games/spinsetup.s)
+	jsr	0x024400                        | the load screen (games/spinsetup.s)
 	move.b	#0x40, 0xA12003                 | bank 1 again
 	.endif
 	lea	stub(%pc), %a0

@@ -42,6 +42,14 @@ void platform_present_frame(const uint8_t *framebuffer);
 void platform_present_frame_w(const uint8_t *framebuffer, int width);
 #define GEN_RENDER_MAX_WIDTH (GEN_RENDER_WIDTH + 2 * 240)
 void platform_show_frame(const uint32_t *pixels, int width);   /* display only (menu) */
+/* Another console's screen (the Neo Geo Pocket Color: 160x152), before platform_init: the window's logical size,
+ * shown at integer scales; frames of any multiple of it (upscaled) through the _wh calls. */
+void platform_set_screen(int w, int h);
+bool platform_screen_custom(void);
+void platform_output_size(int *w, int *h);         /* the window's pixels (0x0 headless) */
+int platform_cover_scale(int sw, int sh, int ow, int oh);   /* k covering ow x oh, cropped < k px a side; 0: none */
+void platform_present_frame_wh(const uint8_t *framebuffer, int width, int height);
+void platform_show_frame_wh(const uint32_t *pixels, int width, int height);
 void platform_set_frame_delay(bool on);
 void platform_set_volume(int percent);
 void platform_set_fullscreen(bool on);

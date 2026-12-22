@@ -20,16 +20,20 @@ boot:	move.w	#0x2700, %sr
 	lea	0xFFFD00, %a0                   | the BIOS's jump slots and variables as it left them ($FFFD00-$FFFE4F),
 	lea	0x03FF00, %a1                   |  kept in program RAM ($1FF00, bank 0: nothing is loaded there) for a
 	bsr	bios                            |  Mega CD game launched later (scdboot)
-	bsr.s	togive
+	bsr	togive
 	move.b	#0x5A, 0xA1200E                 | main flag $5A: load group 0
 	moveq	#0x5A, %d1
-	bsr.s	waitload
-	move.b	mode(%pc), %d0                  | 0 hello, 1 game 1 (loaded), 2 menu
-	beq.s	1f
+	bsr	waitload
+	move.b	mode(%pc), %d0                  | 0 hello, 1 game 1 (loaded), 2 menu, $80 + N: game N alone (a
+	beq	1f                              |  one-game disc, group 0 = its first image)
 	cmp.b	#2, %d0
-	beq.s	2f
+	beq	2f
 	moveq	#1, %d7
-	bra	start
+	cmp.b	#0x80, %d0
+	bcs.s	3f
+	moveq	#0x7F, %d7
+	and.b	%d0, %d7
+3:	bra	start
 1:	jmp	0x200000
 2:	lea	launch(%pc), %a5
 	jmp	0x200000
@@ -77,11 +81,11 @@ waitload:                                       | d1: the sub flag that means "l
 
 launch:	move.w	#0x2700, %sr
 	move.w	%d0, %d7
-	bsr.s	togive
+	bsr	togive
 	move.b	%d7, %d1
 	or.b	#0x80, %d1                       | main flag $80 + N: load group N
 	move.b	%d1, 0xA1200E
-	bsr.s	waitload
+	bsr	waitload
 	lea	games(%pc), %a0                 | a Mega CD game (entry SSP 'SCD!'): its own IP
 	move.w	%d7, %d0
 	subq.w	#1, %d0
@@ -131,7 +135,11 @@ scdboot:
 	move.w	#0x2000, %sr                    | interrupts on, as the BIOS enters an IP: its
 	jmp	0xFF0000 + SECEND - 0x200       | VBlank raises the sub CPU's level 2 (SHCD's module runs on it)
 scdend:
-start:	lea	swapstub(%pc), %a0              | image switch stub (swap.s) to $FFFD18: images
+start:	move.w	#0x8004, 0xC00004               | the VDP as at power-on: HBlank and VBlank interrupts off,
+	move.w	#0x8104, 0xC00004               |  display off - the menu left its VBlank on and a game took
+	                                        |  VBlanks during its setup that a cartridge never sees (SH1
+	                                        |  counted 2 more: Spring Yard's timed blocks, Sonic shut in)
+	lea	swapstub(%pc), %a0              | image switch stub (swap.s) to $FFFD18: images
 	lea	0xFFFD18, %a1                   | of a game too big for the main CPU call it
 	move.w	#(swapend - swapstub) / 2 - 1, %d0
 7:	move.w	(%a0)+, (%a1)+
@@ -152,9 +160,27 @@ start:	lea	swapstub(%pc), %a0              | image switch stub (swap.s) to $FFFD
 	move.l	8(%a0), 0xFFFD0E
 	move.w	#0x4EF9, 0xFFFD12               | level 2 (external)
 	move.l	12(%a0), 0xFFFD14
-	movea.l	(%a0), %sp                      | the game's stack
-	movea.l	18(%a0), %a1
-	jmp	(%a1)                           | its entry point
+	movea.l	(%a0), %a2                      | the game's stack
+	movea.l	18(%a0), %a1                    | its entry point
+| the game starts with work RAM clear, as from a cartridge: this code, the BIOS's and the menu's leftovers stay in
+| RAM a game may read before writing (SH2's title found its RAM at $FF0AF8 holding our code's $4AFC filler and
+| played its intro differently). $FF0000-$FFFCFF is cleared by a routine run from word RAM $200040 (the image's
+| vector table: a Mega CD takes its vectors from the BIOS) - this code lives in the RAM it clears; the BIOS's jump
+| slots and the swap stub above $FFFD00 stay
+	lea	clrram(%pc), %a0
+	lea	0x200040, %a3
+	moveq	#(clrend - clrram) / 2 - 1, %d0
+8:	move.w	(%a0)+, (%a3)+
+	dbra	%d0, 8b
+	jmp	0x200040
+clrram:	lea	0xFF0000, %a0
+	moveq	#0, %d1
+	move.w	#0xFD00 / 4 - 1, %d0
+9:	move.l	%d1, (%a0)+
+	dbra	%d0, 9b
+	movea.l	%a2, %sp
+	jmp	(%a1)
+clrend:
 	.even
 swapstub:
 	.incbin	"swap.bin"

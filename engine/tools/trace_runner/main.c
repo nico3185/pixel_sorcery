@@ -212,7 +212,7 @@ static void trap_hook(hook_type_t type, int width, unsigned int address, unsigne
         else if (type == HOOK_M68K_W && a >= wlo && a < whi && wn++ < wmax) { extern long ps_frames; fprintf(stderr, "trapw f%ld: write%d $%06X = %X by $%06X (SP %06X)\n", ps_frames, width * 8, a, value, last_pc, m68k.dar[15] & 0xFFFFFF); }
     }
     if (type == HOOK_M68K_W && (a & 0xE0001C) == 0xC00004) {     /* DMA source from the VDP command */
-        static uint8_t reg[32]; static int pend;
+        static uint8_t reg[32]; static int pend; static unsigned first;
         unsigned words[2] = { (unsigned)(value >> 16) & 0xFFFF, (unsigned)value & 0xFFFF }; int nw = width == 4 ? 2 : 1;
         for (int k = 2 - nw; k < 2; k++) {
             unsigned v = words[k];
@@ -220,7 +220,7 @@ static void trap_hook(hook_type_t type, int width, unsigned int address, unsigne
                 pend = 0;
                 if ((v & 0x80) && (reg[1] & 0x10) && !(reg[23] & 0x80)) {
                     unsigned src = ((unsigned)reg[21] | reg[22] << 8 | (reg[23] & 0x7F) << 16) << 1;
-                    if (getenv("PS_DMALOG")) { static int dl; extern long ps_frames; if (dl++ < 2000000) fprintf(stderr, "dma f%ld: src $%06X len %u words dst cmd by $%06X\n", ps_frames, src, (unsigned)(reg[19] | reg[20] << 8), last_pc); }
+                    if (getenv("PS_DMALOG")) { static int dl; extern long ps_frames; if (dl++ < 2000000) fprintf(stderr, "dma f%ld: src $%06X len %u words dst $%04X by $%06X\n", ps_frames, src, (unsigned)(reg[19] | reg[20] << 8), (first & 0x3FFF) | (v & 3) << 14, last_pc); }
                     if (in_trap(src)) {
                         for (int i = 0; i < n; i++) if (seen[i] == (last_pc | 0x40000000u)) goto skip;
                         if (n < 200) { seen[n++] = last_pc | 0x40000000u; extern long ps_frames; fprintf(stderr, "trap f%ld: DMA from $%06X set up by $%06X\n", ps_frames, src, last_pc); }
@@ -228,7 +228,7 @@ static void trap_hook(hook_type_t type, int width, unsigned int address, unsigne
                     }
                 }
             } else if ((v & 0xC000) == 0x8000) reg[(v >> 8) & 0x1F] = (uint8_t)v;
-            else pend = 1;
+            else { pend = 1; first = v; }
         }
     }
 }
@@ -246,7 +246,8 @@ static void ptr_save(void) {
  * 256 bytes of the value, or at any later time a read, an instruction or a DMA starts exactly at
  * the value (art queued for decompression frames later). PS_PTRS_ALL=1: every candidate. */
 #define PTR_PEND 32
-static struct { unsigned loc, val; int left; } s_pend[PTR_PEND];
+static struct { unsigned loc, val, pc; int left; } s_pend[PTR_PEND];   /* pc: the reading instruction */
+static unsigned s_ptr_lastpc;
 static uint32_t *s_cand; static uint8_t *s_start;
 static void ptr_mark(unsigned a) { s_ptr_bm[a >> 4] |= (uint8_t)(1u << ((a >> 1) & 7)); }
 static uint8_t *s_rd;   /* PS_PTRS_NEAR: 68K data reads, a bit per 2 bytes */
@@ -294,12 +295,21 @@ static void ptr_hook(hook_type_t type, int width, unsigned int address, unsigned
         }
         return;
     }
+    /* code counts as a pointer's use only where a jump lands (a callback is jumped to): an instruction reached by
+     * running on from the one before proves nothing - SHK's title palette ($5590: $0800 $0C00) read as a tagged
+     * $000C00, code ran there and its colours were rewritten as an address */
+    int jumped = 0;
+    if (type == HOOK_M68K_E) { jumped = a < s_ptr_lastpc || a > s_ptr_lastpc + 10; s_ptr_lastpc = a; }
     if (type == HOOK_M68K_E || (type == HOOK_M68K_R && a < s_rom_size)) {
-        if (a < s_rom_size) s_start[a >> 3] |= (uint8_t)(1u << (a & 7));
+        if (a < s_rom_size && (type != HOOK_M68K_E || jumped)) s_start[a >> 3] |= (uint8_t)(1u << (a & 7));
         if (s_rd && type == HOOK_M68K_R && a < s_rom_size) s_rd[a >> 4] |= (uint8_t)(1u << ((a >> 1) & 7));
         for (int i = 0; i < PTR_PEND; i++) {               /* a use close to the read */
             if (!s_pend[i].left) continue;
-            if (a >= s_pend[i].val && a < s_pend[i].val + 0x100 && !(type == HOOK_M68K_R && a >= s_pend[i].loc && a < s_pend[i].loc + 4))
+            /* an instruction near the value counts only when the reader runs elsewhere: SHK's HUD digit art ($E28E:
+             * $00011F00) is copied by code at $11Fxx, which went on running there - its art was rewritten as a pointer */
+            int near_reader = s_pend[i].pc + 0x100 > s_pend[i].val && s_pend[i].pc < s_pend[i].val + 0x200;
+            if (a >= s_pend[i].val && a < s_pend[i].val + 0x100 && !(type == HOOK_M68K_R && a >= s_pend[i].loc && a < s_pend[i].loc + 4)
+                && !(type == HOOK_M68K_E && (near_reader || !jumped || a != s_pend[i].val)))
                 { ptr_mark(s_pend[i].loc); s_pend[i].left = 0; }
             else if (type == HOOK_M68K_E) s_pend[i].left--;
         }
@@ -310,7 +320,7 @@ static void ptr_hook(hook_type_t type, int width, unsigned int address, unsigned
                                                                           (SH1's level headers) */
         if (all) { ptr_mark(a); return; }
         s_cand[a >> 1] = v;
-        static int next; s_pend[next].loc = a; s_pend[next].val = v; s_pend[next].left = 64; next = (next + 1) % PTR_PEND;
+        static int next; s_pend[next].loc = a; s_pend[next].val = v; s_pend[next].pc = s_ptr_lastpc; s_pend[next].left = 64; next = (next + 1) % PTR_PEND;
     }
 }
 
@@ -327,8 +337,28 @@ static void pcc_save(void) {
     if ((f = fopen(tmp, "wb"))) { fwrite(s_pcc, 1, N, f); fclose(f); remove(s_pcc_path); rename(tmp, s_pcc_path); }
 }
 
+/* PS_FAULT_AT=ADDR:FILE: when the 68000 first executes ADDR (a game's error handler: SH3's $000200), the last
+ * 256 instruction addresses before it, the registers and the 64 bytes above SP (the exception frame) go to FILE -
+ * which instruction faulted after a teleport */
+static void fault_hook(unsigned int address) {
+    static long at = -2; static const char *file; static unsigned ring[256]; static unsigned ri;
+    if (at == -2) { const char *e = getenv("PS_FAULT_AT"); at = -1;
+        if (e && strchr(e, ':')) { at = strtol(e, NULL, 16); file = strchr(e, ':') + 1; } }
+    if (at < 0) return;
+    if ((long)(address & 0xFFFFFF) != at) { ring[ri++ & 255] = address & 0xFFFFFF; return; }
+    at = -1;
+    FILE *f = fopen(file, "w"); if (!f) return;
+    for (unsigned i = 0; i < 256; i++) fprintf(f, "pc %06X\n", ring[(ri + i) & 255]);
+    for (int r = 0; r < 16; r++) fprintf(f, "%c%d %08X\n", r < 8 ? 'D' : 'A', r & 7, m68k_get_reg((m68k_register_t)(M68K_REG_D0 + r)));
+    unsigned sp = m68k_get_reg(M68K_REG_SP);
+    fprintf(f, "SR %04X frame at %08X:", m68k_get_reg(M68K_REG_SR), sp);
+    for (int i = 0; i < 64; i++) fprintf(f, " %02X", READ_BYTE(work_ram, (sp + i) & 0xFFFF));
+    fprintf(f, "\n"); fclose(f);
+}
+
 static void hook(hook_type_t type, int width, unsigned int address, unsigned int value) {
     (void)width; (void)value;
+    if (type == HOOK_M68K_E) fault_hook(address);
     ru_hook(type, width, address, value);
     trap_hook(type, width, address, value);
     ptr_hook(type, width, address, value);

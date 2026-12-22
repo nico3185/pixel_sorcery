@@ -28,7 +28,8 @@ fi
 m68k-elf-as -m68000 --defsym DESC=0x23FF00 --defsym LOADSCREEN=1 -o $t/sw.o $here/swap.s
 m68k-elf-ld -Ttext=0xFFFD20 --oformat=binary -o $t/swap.bin $t/sw.o
 python3 -c "import sys; sys.stdout.buffer.write(bytes.fromhex('00200B10' '00201126' '00200388' '00FFFE00'))" > $t/desc.bin
-m68k-elf-as -m68000 -o $t/sega.o $here/games/sh1_sega.s && m68k-elf-ld -Ttext=0x23E200 --oformat=binary -o $t/sega.bin $t/sega.o
+# (games/sh1_sega.s took 2 VBlanks off v_vbla_count at the title: the menu left the VDP's VBlank interrupt on,
+# which the IP now turns off before every game - ip.s start - so the one-game disc and the compilation count alike)
 # the SEGA voice (games/sh1_voice.s): the whole PCM in program-RAM bank 2 (virtual $0A0000: window $039688),
 # PlaySega ($71FAC) played from there - the front's bank 1 has Green Hill's data where its last 16 KB would be
 m68k-elf-as -m68000 -o $t/home.o $here/games/home.s && m68k-elf-ld -Ttext=0x23E400 --oformat=binary -o $t/home.bin $t/home.o   # A+B+C+Start: the menu
@@ -38,7 +39,6 @@ python3 -c "import sys; sys.stdout.buffer.write(open(sys.argv[1], 'rb').read()[0
 common=(--strict-imm --data 071990-0719CC --data 071A9C-071AE8 --data 078B44-078C08
         --patch 33A=4E714E71 --patch 356=0080 --patch 36E=3F3F --patch D922=003F
         --patch D700=4EB90023E000 --blob 23E000=$work/s1_bs.bin
-        --patch 2F10=4EF90023E200 --blob 23E200=$t/sega.bin
         --patch 11E6=4EF90023E400 --blob 23E400=$t/home.bin
         --patch 388=4EB90023F0004E714E714E71 --patch 37A2=4EF90023F004 --blob 23FF00=$t/desc.bin)
 helper() {  # NAME ZONE ZONE2 MODES [--defsym ACTMIN=.. / ACTMAX=..]
@@ -62,6 +62,10 @@ for l in sys.stdin:   # look like ROM addresses to the tracer - never pointers
                                                 #  layouts - no long pointers. Pixel runs like 0003 3332 were "relocated"
                                                 #  (318 bytes of Sonic's art, Green Hill's Nemesis art): stray pixels on the disc
     sys.stdout.write(l)" > $t/ptrs.txt
+# the pattern load cues (ArtLoadCues $01D612, plc.py): every list's art pointers, read or not - a list no capture
+# loaded (the ending's, a boss's after a death) kept its cartridge addresses (22 of 189)
+python3 $here/plc.py $rom 1D612 all $t/plc_ptrs.txt $t/plc_force.txt >/dev/null
+sort -u $t/ptrs.txt $t/plc_ptrs.txt -o $t/ptrs.txt
 # code ties and the addresses code names (tables come whole with them, offset tables to their last entry):
 # a probe relocation over every capture, then code_refs.py
 exall=(); for f in $work/ev/*/*.bin(N); do exall+=(--exec $f); done
@@ -122,6 +126,45 @@ for lo in sorted(keep):
 print(' '.join(args))
 P
 done
+# the object lists whole (ObjPos_Index $06B000: per zone, 4 acts x 2 word offsets): the zone's acts' lists ($FFFF-
+# ended, 6-byte entries) and ObjPos_Null ($071360, every act's second list) - the loader walks them both ways from where
+# the camera is, so a list read only in part by the captures (a teleport, a death sends the camera back) left holes other
+# data filled, and ObjPos_Null was in no image at all: objects from whatever lay there (SH1 teleport runs: 16 of
+# 40 hung or parted)
+for z in 1 2 3 4 5 6; do $py - $z $rom > $t/objpos$z.txt <<'P'
+import sys
+z, r = int(sys.argv[1]), open(sys.argv[2], 'rb').read(); t = 0x6B000
+acts = {5: [(5, 0), (5, 1)], 6: [(5, 2)], 1: [(1, a) for a in range(4)]}.get(z, [(z, a) for a in range(4)])
+def end(s):
+    while int.from_bytes(r[s:s + 2], 'big') != 0xFFFF: s += 6
+    return s + 6
+out = set()
+for zz, a in acts:
+    for k in (0, 1):
+        s = t + int.from_bytes(r[t + 2 * (zz * 8 + 2 * a + k):][:2], 'big'); out.add((s, end(s)))
+print(' '.join(f'--force {lo:06X}-{hi:06X}' for lo, hi in sorted(out)))
+P
+done
+# the Nemesis art a zone's captures read from, whole (plc.py's extents): a stream read in part - a load a death or
+# a teleport cut short (Marble Zone 3's boss art $05D4C6) - was placed in part, the rest of its bytes other data; on
+# the disc the decompressor built its code table from them and wrote past $FFAA00 over the RAM vectors (a hang)
+for z in 1 2 3 4 5 6; do $py - $work/ev $z $t/plc_force.txt $t/shared.txt > $t/plcart$z.txt <<'P'
+import glob, sys
+ev, z, arts = sys.argv[1], int(sys.argv[2]), [tuple(int(x, 16) for x in l.split('-')) for l in open(sys.argv[3]).read().split()]
+keys = ['0502'] if z == 6 else ['0500', '0501'] if z == 5 else ['%02X??' % z]
+rd = bytearray(0x10000)
+for f in [f for k in keys for f in glob.glob(ev + '/*/%s.bin' % k)]:
+    d = open(f, 'rb').read()[2:]
+    if len(d) == 131072:
+        for i in range(65536): rd[i] |= d[i] | d[65536 + i]      # either half (as the songs' evidence above)
+hit = lambda lo, hi: any(rd[b] for b in range(lo >> 3, (hi + 7) >> 3))
+# and every art the shared blocks (shared.txt: 256-byte blocks two zones read, in every image) take in part: Marble
+# Zone's boss list holds two arts back to back, the blocks took the first whole and the second's first 58 bytes
+sh = [tuple(int(v, 16) for v in x.split('-')) for x in open(sys.argv[4]).read().split() if not x.startswith('--')]
+part = lambda lo, hi: any(a < hi and lo < b for a, b in sh)
+print(' '.join(f'--force {lo:06X}-{hi:06X}' for lo, hi in sorted(set(arts)) if lo >= 0x3DCF2 and (hit(lo, hi) or part(lo, hi))))
+P
+done
 # a zone's data from ROM $03DCF2 up, packed by zonepack.py into the program-RAM window. The collision data
 # ($061F00-$0654FF: angle map, height arrays, the zones' indexes) comes whole, as one piece - read as base +
 # index, its rarely read entries are where a lost ring bounces; the SEGA voice
@@ -138,12 +181,17 @@ zmap() {  # ZONE ACTS IMAGE (ACTS: the evidence of those acts only, e.g. "0 1"; 
   fi
   $py $here/zonepack.py 0x80000 --rom $rom --use "$use" ${=$(cat $t/shared.txt)} \
     --fixed 000000-03DCF2=200000 --fixed 079700-080000=079700 --refs $t/refs.txt --near $t/targets.txt:0x200 --scan-tables \
-    --rigid 06B000-071400 --force 061F00-065500 --rigid 061F00-065500 ${=$(cat $t/songs$3.txt)} \
+    --rigid 06B000-071400 --force 061F00-065500 --rigid 061F00-065500 ${=$(cat $t/songs$3.txt)} ${=$(cat $t/objpos$3.txt)} ${=$(cat $t/plcart$3.txt)} \
     --place 020000-040000 2> $t/zpack$1.txt | tail -1; tail -1 $t/zpack$1.txt >&2; }
 helper front 0 6 0xFF                              # the card: every mode; Green Hill and the ending
 ex=(); for f in $work/ev/*/*.bin(N); do ex+=(--exec $f); done
+# Green Hill 3's boss (cue $11: Eggman's arts $05CC62-$05E033 and $05F548) and the ending's first art ($05F668) where
+# the object lists of zones the front never loads were (Labyrinth $06C218-$06D592, Star Light $06E31E-$06F2A8, Scrap
+# Brain $0702A4-$0710D2: only their images read them; the ObjPos piece keeps its distances) - the front had no place
+# for them, their pointers kept cartridge addresses and the owner's Green Hill 3 hung at the boss (read 4730). Still
+# out: the ending's $05F866 (it runs on into $060000, which the front places at $020000)
 ( cd $g && $py $here/relocate.py $rom recomp.json $out.front --ptrs $t/ptrs.txt $ex --all-code \
-    --map 000000-03DCF2=200000,060000-07C000=020000,03DCF2-041800=03C000 $common --blob 23F000=$t/hfront.bin \
+    --map 000000-03DCF2=200000,060000-06C218=020000,05CC62-05D7B0=02C218,06D592-06E31E=02D592,05D7B0-05E034=02E31E,06F2A8-0702A4=02F2A8,05F548-05F866=0302A4,0710D2-07C000=0310D2,03DCF2-041800=03C000 $common --blob 23F000=$t/hfront.bin \
     --patch 71FAC=4EF90023E300 --blob 23E300=$t/voice.bin --blob 0B9688=$t/voicepcm.bin > $t/relocfront.txt; head -1 $t/relocfront.txt )
 for z in 1 2 3 4 5 6; do                          # 6: Final Zone (zone 5 act 2), apart: Scrap Brain fills the window
   if (( z == 5 )); then helper z5 5 5 0x0C --defsym ACTMAX=1; acts="0 1"; zz=5

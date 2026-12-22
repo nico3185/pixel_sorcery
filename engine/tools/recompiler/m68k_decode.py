@@ -5,7 +5,8 @@ ways that isa_check.py (engine/tools/isa) measured:
   - an index extension word ((d8,An,Xn), (d8,PC,Xn)) with bits 8-10 set reads as a 68020 scaled
     or memory-indirect operand (different address, different length); the 68000 ignores bits 8-10;
   - ANDI/ORI/EORI to CCR and BTST/BCHG/BCLR/BSET #n with a non-zero high byte in the immediate
-    word are refused; the 68000 ignores that byte;
+    word are refused; the 68000 ignores that byte; MOVE #imm,CCR's word is printed as its low byte,
+    the only one the 68000 uses (WOI's move.w #$ffff,ccr: "set every flag");
   - ABCD/SBCD -(Ay),-(Ax) is given a phantom immediate word (4 bytes instead of 2);
   - some register shifts/rotates get the wrong size and count (ROXR.b D3,D6 read as roxr.l #3,d6):
     those are decoded here from their (simple) encoding;
@@ -15,7 +16,7 @@ ABCD/SBCD length. Every caller (analyzer, generator, check_seeds, kpi) decodes t
 """
 import re
 
-_CCR_IMM = (0x003C, 0x023C, 0x0A3C)       # ORI/ANDI/EORI #,CCR
+_CCR_IMM = (0x003C, 0x023C, 0x0A3C, 0x44FC)   # ORI/ANDI/EORI #,CCR; MOVE #,CCR
 
 
 def _ea_words(mode, reg, size):

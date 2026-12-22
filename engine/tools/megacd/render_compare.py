@@ -8,7 +8,7 @@ read is found by halving between the start and --upto (default: disc_vs_cart.py'
 cartridge | disc | difference (red), side by side."""
 import os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import disc_vs_cart as dvc
+import disc_vs_cart as dvc   # (the cartridge here on GPGX: full VRAM/palette dumps are GPGX-format; disc_vs_cart.py follows on the native port)
 STEP = 30
 VDP = False
 TOP = 2

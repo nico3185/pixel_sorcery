@@ -111,7 +111,22 @@ def main():
         ip = bytearray(assemble('ip.s', tmp, defs=ipdefs))
     groups = [[] for _ in range(48)]              # group: [(bytes, sub-CPU destination)]; sp.s holds 48
     entries = {}
+    ntsc = region in ('U', 'J')
+    patched = [0]
+    def ntsc_fast(cart):
+        """an NTSC disc (the target): the games' PAL check - btst #6,($FFF8).w / beq.s, the console's PAL flag, always
+        clear on NTSC - becomes the branch it always takes (bra.s, 20 cycles less). SH1, 2, 3 and SHK open
+        VBlank with it: on a Mega CD VBlank comes 14 cycles late (the BIOS's vector and slot), and in a frame the
+        cartridge just fits a transfer then spilled into the display and a frame was lost. A PAL disc keeps it."""
+        if not ntsc: return cart
+        b = bytearray(cart); i = b.find(b'\x08\x38\x00\x06\xff\xf8\x67')
+        while i >= 0:
+            d = b[i + 7]
+            if d and d < 0x80 and d + 6 < 0x80: b[i:i + 2] = bytes([0x60, d + 6]); patched[0] += 1
+            i = b.find(b'\x08\x38\x00\x06\xff\xf8\x67', i + 8)
+        return bytes(b)
     def image(cart):                              # word RAM, program-RAM bank 1, and banks 2/3:
+        cart = ntsc_fast(cart)
         g = [(cart[0x200000:0x240000], 0x080000), (cart[0x020000:0x040000], 0x020000)]
         for virt, bank in ((0x0A0000, 0x040000), (0x0E0000, 0x060000)):   # mirrors of the window
             img = cart[virt:virt + 0x20000]                               # a game selects
@@ -132,6 +147,9 @@ def main():
         groups[0], mode = [(bytes(menu), 0x080000)], 2
     elif 1 in games:
         groups[0], mode = groups[1], 1
+    elif len(games) == 1:                         # one game alone (game_disc.sh): it boots straight in
+        n1 = next(iter(games))
+        groups[0], mode = groups[n1], 0x80 + n1
     else:
         payload = open(sys.argv[sys.argv.index('--payload') + 1], 'rb').read() if '--payload' in sys.argv else hello
         if len(payload) > 0x40000:

@@ -65,4 +65,5 @@ print('const unsigned char ps_z80_game_image_data[%d] = {%s};' % (end, ','.join(
 print('const unsigned char *ps_z80_game_image = ps_z80_game_image_data;')
 print('unsigned int ps_z80_game_image_len = %d;' % end)
 PY
+$py $eng/tools/z80recomp/extra_drivers.py $rom audio/driver.json $out   # a cartridge's other drivers
 print "z80recomp: $out"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """zonepack.py ROMSIZE [--use DIR:MODES ...] [--exec-only DIR:MODES ...] [--fixed LO-HI=NEW ...]
-               [--gap N] [--place LO-HI,...] [--refs FILE]: which ROM ranges an image needs, packed.
+               [--gap N] [--place LO-HI,...] [--refs FILE] [--rigid LO-HI] [--apart ADDR]: which ROM ranges an
+               image needs, packed.
 
 Reads PS_ROMUSE captures keyed by game mode (DIR/<key>.bin: exec bitmap, read bitmap, one bit
 per ROM byte; the key's high byte is the game mode). --use DIR:MODES takes executed and read
@@ -175,19 +176,23 @@ def main():
             segs.append([b, b + 1])
     rigid = [[lo, hi] for lo, hi in segs if hi - lo > 1 or tie[lo] or tie[hi]]
     # a rigid segment does not cut through contiguous data: used blocks right next to it (a
-    # compressed stream running on past the segment's edge) join it
+    # compressed stream running on past the segment's edge) join it - except across an --apart ADDR
+    # (block-aligned: tables side by side, each read from its own base - SHK's collision arrays, 4 KB
+    # each, joined into 8.75 KB found no hole) where no reference crosses
+    apart = {int(a[i + 1], 16) // B for i, x in enumerate(a) if x == '--apart'}
+    cut = lambda b: b in apart and not tie[b]
     changed = True
     while changed:
         changed = False
         rigid.sort()
         for r in rigid:
-            while r[0] - 1 in blocks and not any(o is not r and o[0] <= r[0] - 1 < o[1] for o in rigid):
+            while r[0] - 1 in blocks and not cut(r[0]) and not any(o is not r and o[0] <= r[0] - 1 < o[1] for o in rigid):
                 r[0] -= 1; changed = True
-            while r[1] in blocks and not any(o is not r and o[0] <= r[1] < o[1] for o in rigid):
+            while r[1] in blocks and not cut(r[1]) and not any(o is not r and o[0] <= r[1] < o[1] for o in rigid):
                 r[1] += 1; changed = True
         merged = []
         for r in sorted(rigid):
-            if merged and r[0] <= merged[-1][1]:
+            if merged and (r[0] < merged[-1][1] or r[0] == merged[-1][1] and not cut(r[0])):
                 merged[-1][1] = max(merged[-1][1], r[1]); changed = True
             else:
                 merged.append(r)
@@ -275,7 +280,9 @@ def main():
             break
         err = err or e
     if not res:
-        sys.exit(err)
+        need = sum(hi - lo for lo, hi, _ in items) * B
+        room = sum(f1 - f0 for f0, f1 in free0)
+        sys.exit(err.split('; free:')[0] + f' - needs {need // 1024} KB, room {room // 1024} KB; free:' + err.split('; free:')[1])
     out_rigid, out_data, holes, free = res
     out_fixed = list(fixed)
     # --dma-use DIR:MODES: data only DMA reads (sprite art the game's DMA queue sends): into

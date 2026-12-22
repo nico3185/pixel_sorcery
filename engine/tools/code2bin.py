@@ -85,13 +85,22 @@ def assemble(insns):
     return out
 
 
+CHEAT_ON = re.compile(r'^\s*if \(ps_cheat\((\d+)\)\) \{.*\n((?:.*\n)*?)\s*\} else \{\s*\n', re.M)
+
+
+def original(text):
+    """the C without the patched side of each cheat site (recomp.json "cheats": `if (ps_cheat(n)) { patched } else
+    { original }`): the cartridge's own instructions"""
+    return CHEAT_ON.sub('', text)
+
+
 def main():
     t = sys.argv[1]
     g = os.path.join(REPO, 'games', t)
     src = os.path.join(g, 'src', 'recomp')
     insns = {}
     for f in glob.glob(os.path.join(src, '*.c')):
-        for m in LINE.finditer(open(f, errors='replace').read()):
+        for m in LINE.finditer(original(open(f, errors='replace').read())):
             insns.setdefault(int(m.group(1), 16), m.group(2).strip())
     rest = bytearray(open(os.path.join(src, 'rom_rest.bin'), 'rb').read())
     enc = assemble(list(insns.items()))

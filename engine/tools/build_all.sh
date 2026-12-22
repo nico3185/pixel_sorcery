@@ -49,7 +49,10 @@ while (( $# )); do
   esac
   shift
 done
-all=(${(f)"$(cd $here/games && for d in */; do [[ -f $d/sidebyside.json && -f $d/recomp.json ]] && print ${d%/}; done)"})
+# a title: a sidebyside.json and either a recomp.json (the Mega Drive recompiler) or its own generator (tools/generate.sh:
+# SHCD's disc, SHP's TLCS-900/H recompiler) - run as play.sh and the build app do, without the Mega Drive steps
+all=(${(f)"$(cd $here/games && for d in */; do [[ -f $d/sidebyside.json && ( -f $d/recomp.json || -x $d/tools/generate.sh ) ]] && print ${d%/}; done)"})
+own_gen() { [[ -x $here/games/$1/tools/generate.sh ]]; }
 shelf() {   # a launcher shelf's titles (their PORT, else ID), those that are recompilations
   local t; for t in ${(f)"$(awk -F'|' '$1 ~ /^game / { sub(/^game /, "", $1); p = $8; gsub(/ /, "", p); gsub(/ /, "", $1); print (p == "" ? $1 : p) }' $here/launchers/$1.txt)"}; do
     (( ${all[(Ie)$t]} && ! ${reply[(Ie)$t]} )) && reply+=($t); done
@@ -86,7 +89,7 @@ rom_of() {
 }
 typeset -A rom result
 for t in $titles; do
-  [[ -f $here/games/$t/recomp.json ]] || { print -u2 "no title '$t'"; exit 2; }
+  [[ -f $here/games/$t/recomp.json ]] || own_gen $t || { print -u2 "no title '$t'"; exit 2; }
   rom[$t]=$(rom_of $t)
 done
 t0=$SECONDS
@@ -109,6 +112,13 @@ if (( check )); then
   pids=()
   for t in $titles; do
     [[ -n ${rom[$t]} ]] || { result[$t]="no ROM"; continue; }
+    if own_gen $t; then                          # SHP, SHC-SMS: their consoles' own self-checks
+      case $t in
+        shp|shc-sms) result[$t]="self-check: $($here/engine/tools/robust_other.sh $t 2>&1 | tail -1)" ;;
+        *) result[$t]="no self-check here (own generator)" ;;
+      esac
+      continue
+    fi
     while (( $#pids >= par )); do   # a free place: the next title starts as soon as one ends
       sleep 1; pids=(${(f)"$(for p in $pids; do kill -0 $p 2>/dev/null && print $p; done)"})
     done
@@ -124,7 +134,10 @@ else
   # 1. the C, N titles at a time: missing (first build) or stale
   gen() {
     local t=$1 g=$here/games/$1
-    if [[ ! -d $g/src/recomp || -z "$(ls $g/src/recomp 2>/dev/null)" ]] ||
+    if own_gen $t; then                       # its own generator: it decides what is stale
+      local s=$SECONDS; print "== $t: generating C (tools/generate.sh)"
+      PS_JOBS=1 $g/tools/generate.sh ${rom[$t]} > $g/build_all.log 2>&1 && print "   $t: C ready ($(( SECONDS - s )) s)" || { print "   $t: generation FAILED (games/$t/build_all.log)"; return 1; }
+    elif [[ ! -d $g/src/recomp || -z "$(ls $g/src/recomp 2>/dev/null)" ]] ||
        $py -c "import sys; sys.argv = ['x']; sys.path.insert(0, '$here/engine/tools'); import sidebyside; sys.exit(0 if sidebyside.generated_stale('$g') else 1)"; then
       local s=$SECONDS; print "== $t: generating C"
       $py $here/engine/tools/recompiler/generate.py ${rom[$t]} -o $g/src/recomp -c $g/recomp.json > $g/build_all.log 2>&1 && print "   $t: C generated ($(( SECONDS - s )) s)" || print "   $t: generation FAILED (games/$t/build_all.log)"
@@ -140,7 +153,7 @@ else
   # the Z80 sound drivers, one title at a time (a captured one builds the port first): recomp.sh makes
   # them on --check; without them a Z80-driven game is silent (engine/tools/z80_driver.sh)
   for t in $titles; do
-    [[ -n ${rom[$t]} && -f $here/games/$t/audio/driver.json ]] || continue
+    [[ -n ${rom[$t]} && -f $here/games/$t/audio/driver.json ]] && ! own_gen $t || continue
     PS_JOBS=$jobs $here/engine/tools/z80_driver.sh ${rom[$t]} $here/games/$t >> $here/games/$t/build_all.log 2>&1 \
       || print "   $t: Z80 driver FAILED (games/$t/build_all.log)"
   done
@@ -171,7 +184,7 @@ typeset -A rt
 if (( roundtrip )); then   # the ROM rebuilt from the generated decoding, compared with the original
   command -v ${M68K_AS:-m68k-elf-as} >/dev/null || print -u2 "--roundtrip needs m68k-elf-as (brew install m68k-elf-binutils)"
   for t in $titles; do
-    [[ -n ${rom[$t]} && ${result[$t]:-} != *FAILED* ]] || continue
+    [[ -n ${rom[$t]} && ${result[$t]:-} != *FAILED* ]] && ! own_gen $t || continue
     line=$(PS_ROMS=${rom[$t]:h} $py $here/engine/tools/roundtrip.py $t --e2e 2>&1 | grep -a 'e2e:')
     case $line in
       *IDENTICAL*) rt[$t]="ROM identical (sha1 ${${line#*sha1 }%% *})" ;;
@@ -184,7 +197,8 @@ fi
 typeset -A cov
 if (( coverage )); then   # kpi.py's table: title, conv, exec, A cov%, R reach%, ...
   print "\nmeasuring coverage (kpi.py)..."
-  for line in ${(f)"$(PS_ROMS=$here/../roms $py $here/engine/tools/kpi.py --no-static $titles 2>/dev/null)"}; do
+  ct=(); for t in $titles; do own_gen $t || ct+=($t); done   # kpi.py: the Mega Drive recompiler's titles
+  for line in ${(f)"$(PS_ROMS=$here/../roms $py $here/engine/tools/kpi.py --no-static $ct 2>/dev/null)"}; do
     f=(${=line}); t=$f[1]; [[ -n ${rom[$t]:-} && $f[4] == [0-9]* ]] || continue
     a=$f[4] r=$f[5] last=$here/games/$t/build/coverage_last.txt d=""
     if [[ -f $last ]]; then

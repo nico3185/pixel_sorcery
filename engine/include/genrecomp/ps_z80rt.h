@@ -15,7 +15,7 @@
 typedef struct PsZ80 {
     uint8_t a, f, b, c, d, e, h, l;
     uint8_t a_, f_, b_, c_, d_, e_, h_, l_;
-    uint8_t ixh, ixl, iyh, iyl, i, r;
+    uint8_t ixh, ixl, iyh, iyl, i, r, r2;   /* r2: bit 7 of R as LD R,A set it (the Master System's exact R) */
     uint16_t sp, pc;
     uint8_t iff1, iff2, im, ei_block, halted;
     uint8_t irq_line;               /* /INT asserted (VBlank) */
@@ -31,6 +31,11 @@ enum { FC = 0x01, FN = 0x02, FP = 0x04, FV = 0x04, F3 = 0x08, FH = 0x10, F5 = 0x
 extern uint8_t ps_z80_sz53[256], ps_z80_sz53p[256], ps_z80_parity[256];
 void ps_z80rt_init_tables(void);
 
+#ifdef PS_Z80RT_BUS
+/* another machine's bus (the Master System: engine/sms/include/sms/sms_z80bus.h): memory, ports, the instruction
+ * boundary, HALT, interrupts and the block I/O instructions come from there */
+#include PS_Z80RT_BUS
+#else
 /* provided by ps_audio.c */
 uint8_t ps_z80_rd_io(PsZ80 *z, uint16_t a);
 void ps_z80_wr_io(PsZ80 *z, uint16_t a, uint8_t v);
@@ -71,6 +76,7 @@ static inline void ps_z80_wr(PsZ80 *z, uint16_t a, uint8_t v)
 #define TAKE_INT() do { z->halted = 0; z->iff1 = z->iff2 = 0; \
     PUSH16(z, z->pc); z->pc = (z->im == 2) ? (uint16_t)(RD((z->i << 8) | 0xFF) | (RD(((z->i << 8) | 0xFF) + 1) << 8)) : 0x0038; \
     CYC(13); } while (0)
+#endif /* PS_Z80RT_BUS */
 
 #define GET_BC(z) ((uint16_t)(((z)->b << 8) | (z)->c))
 #define GET_DE(z) ((uint16_t)(((z)->d << 8) | (z)->e))
@@ -253,6 +259,7 @@ static inline void CPX(PsZ80 *z, int dir)
     if (z->f & FH) r--;
     z->f |= (r & F3) | ((r & 0x02) ? F5 : 0);
 }
+#ifndef PS_Z80RT_BUS
 static inline void INX(PsZ80 *z, int dir)
 {
     WR(GET_HL(z), 0xFF); SET_HL(z, GET_HL(z) + dir); z->b--;
@@ -263,6 +270,10 @@ static inline void OUTX(PsZ80 *z, int dir)
     (void)RD(GET_HL(z)); SET_HL(z, GET_HL(z) + dir); z->b--;
     z->f = (z->b ? 0 : FZ) | FN;
 }
+#else
+#define PS_Z80RT_BUS_TAIL        /* the bus's block I/O instructions, after the flag tables */
+#include PS_Z80RT_BUS
+#endif
 static inline void EX_AF(PsZ80 *z) { uint8_t t = z->a; z->a = z->a_; z->a_ = t; t = z->f; z->f = z->f_; z->f_ = t; }
 static inline void EX_DEHL(PsZ80 *z) { uint8_t t = z->d; z->d = z->h; z->h = t; t = z->e; z->e = z->l; z->l = t; }
 static inline void EXX(PsZ80 *z)

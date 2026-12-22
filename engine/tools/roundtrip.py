@@ -125,7 +125,7 @@ def main():
             return False
         for i in range(0, len(w) - 1, 2):
             v = (w[i] ^ g2[i]) << 8 | (w[i + 1] ^ g2[i + 1])
-            if v and not (v & ~0x0700 == 0 or (i == 2 and v & ~0xFF00 == 0 and re.search(r'\.b\s.*#', x[1]))):
+            if v and not (v & ~0x0700 == 0 or (i == 2 and v & ~0xFF00 == 0 and re.search(r'\.b\s.*#|#.*,\s*ccr$', x[1]))):
                 return False
         return True
     data_like = [x for x in diff if x[4] or ignored_only(x)]

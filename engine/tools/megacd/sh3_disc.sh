@@ -90,6 +90,18 @@ for p in $g/recordings/start-*.polls; do
     PS_POLL_REPLAY=$p $tr --headless --frames $((n * 2 + 600)) --trace-out /dev/null $rom >/dev/null 2>&1 &
   (( ++i % ${PS_JOBS:-4} == 0 )) && wait
 done; wait
+# the teleport runs (engine/tools/teleport_cover.py: each act played with Sonic and the camera put at random spots, the
+# same PS_TELEPORT replayed here), up to 4 per act: executed code as the sweeps', in its own tier ($work/tp/cpu) - an
+# image that cannot hold it keeps the swept code alone, as before
+tpd=$root/build/coverage/teleport/sh3
+for t in $tpd/*-[0-3].polls(N); do
+  [[ -f ${t:r}.tele ]] || continue
+  b=tp-${t:t:r}; [[ -n ${S3_KEEP_EV:-} && -n "$(print -l $work/tp/cpu/$b/*.bin(N))" ]] && continue
+  mkdir -p $work/tp/cpu/$b; n=$(wc -l < $t)
+  PS_TELEPORT=$(cat ${t:r}.tele) PS_POLL_STOP=$((n - 1)) PS_ROMUSE_CPUONLY=1 PS_ROMUSE_LEVEL=1 PS_ROMUSE=$work/tp/cpu/$b \
+    PS_ROMUSE_KEY=FFFE10 PS_POLL_REPLAY=$t $tr --headless --frames $((n * 3 + 600)) --trace-out /dev/null $rom >/dev/null 2>&1 &
+  (( ++i % ${PS_JOBS:-4} == 0 )) && wait
+done; wait
 print "2/4 pointers, references, sound banks"
 # the level-load table ($5AB0C: 24-byte entries of tagged pointers, by zone/act and special cases): every
 # entry's pointers, read or not
@@ -166,10 +178,11 @@ m68k-elf-ld -Ttext=0x200B00 -o $work/dq.elf $work/dq.o; m68k-elf-objcopy -O bina
 m68k-elf-as -m68000 --defsym ABSORB=1 --defsym LOADSCREEN=1 -o $work/sw.o $here/swap.s
 m68k-elf-ld -Ttext=0xFFFD20 --oformat=binary -o $work/swap.bin $work/sw.o
 # the images and their groups; zone x 2 + act -> image (ACTS table); captures by zone/act (cpu/dma, keys)
-names=(front aiz1 aiz2 hcz1 hcz2 mgz1 mgz2 cnz icz lbz comp)
-typeset -A grp=(front 3 aiz1 36 aiz2 37 hcz1 38 hcz2 39 mgz1 40 mgz2 41 cnz 42 icz 43 lbz 44 comp 45)
+names=(front aiz1 aiz2 hcz1 hcz2 mgz1 mgz2 cnz icz lbz comp comp2)
+typeset -A grp=(front 3 aiz1 36 aiz2 37 hcz1 38 hcz2 39 mgz1 40 mgz2 41 cnz 42 icz 43 lbz 44 comp 45 comp2 47)
 typeset -A keys=(aiz1 0000 aiz2 0001 hcz1 0100 hcz2 0101 mgz1 0200 mgz2 0201 cnz "0300 0301" icz "0500 0501"
-  lbz "0600 0601" comp "0E00 0E01 0F00 0F01 1000 1001 1100 1101 1200 1201 1300 1301")
+  lbz "0600 0601" comp "0E00 0E01 0F00 0F01 1000 1001" comp2 "1100 1101 1200 1201 1300 1301")   # competition in two: each
+# half's music whole (its reads before the zone too, below) - together they did not fit one image
 print "4/4 images"
 args=()
 for name in $names; do
@@ -188,6 +201,10 @@ for name in $names; do
   # the sound driver's banks this image's music, effects and samples use, into the four word-RAM windows
   # (z80plan_s3.py; all the zones' together need more banks than four windows hold)
   zk=(${=keys[$name]:-0000}); zf=(); for k in $zk; do zf+=($work/z80/*/$k.bin(N)); done
+  # competition: its music starts in the competition menu, before the zone is set, and plays on into the race - the
+  # runs' reads before the zone (key 0000) too. Without them Azure Lake, Balloon Park and Desert Palace hung: the
+  # driver read unplaced music data and locked the Z80 bus up (zbank lockup at Z80 $7FC0), VBlank waited for it forever
+  if [[ $name == comp* ]]; then z0=(); for f in $zf; do [[ -f ${f:h}/0000.bin ]] && z0+=(${f:h}/0000.bin); done; zf+=(${(u)z0}); fi
   zal=()   # (--also [--also-banks X] FILES: other zones' sound reads too - not needed while each zone's captures cover its sounds)
   python3 $here/z80plan_s3.py $rom E6000 47,46,45,44 $work/z80fixed_$name.txt $work/z80patch_$name.txt $zf $zal
   zp=(); for p in $(cat $work/z80patch_$name.txt); do zp+=(--patch $p); done
@@ -202,7 +219,7 @@ for name in $names; do
   $py - $name "${(@kv)keys}" > $work/tables.inc <<'P'
 import sys
 me = sys.argv[1]; kv = sys.argv[2:]
-grp = {'front': 3, 'aiz1': 36, 'aiz2': 37, 'hcz1': 38, 'hcz2': 39, 'mgz1': 40, 'mgz2': 41, 'cnz': 42, 'icz': 43, 'lbz': 44, 'comp': 45}
+grp = {'front': 3, 'aiz1': 36, 'aiz2': 37, 'hcz1': 38, 'hcz2': 39, 'mgz1': 40, 'mgz2': 41, 'cnz': 42, 'icz': 43, 'lbz': 44, 'comp': 45, 'comp2': 47}
 acts = ['aiz1'] * 48                              # zones $00-$17; one no image holds (SHK's): Angel Island
 for i in range(0, len(kv), 2):
     for k in kv[i + 1].split():
@@ -253,11 +270,12 @@ K
   # the code a sweep of the act ran (the tracer's PS_SWEEP: camera and Sonic carried across it, every object of its
   # layout spawned): executed instructions only, as forced code - Angel Island 1's object \$2D (its loops) was in no
   # run, and its reads as evidence would mark code as data. An image it does not fit in is packed without it.
-  python3 -c "
+  for tier in sweepcode tpcode; do python3 -c "
 import glob, sys
 B, runs = 0x40, []
+dirs = ['$work/sweep/cpu'] + (['$work/tp/cpu'] if '$tier' == 'tpcode' else [])
 for k in ('${(j: :)zk}'.split() if '$name' != 'front' else []):
-    for f in glob.glob('$work/sweep/cpu/*/' + k + '.bin'):
+    for f in [f for dd in dirs for f in glob.glob(dd + '/*/' + k + '.bin')]:
         raw = open(f, 'rb').read(); ex = raw[:len(raw) // 2]
         for i, x in enumerate(ex):
             if x: runs.append(i * 8)
@@ -265,8 +283,8 @@ runs.sort(); out = []
 for a in runs:
     if out and a - out[-1][1] <= B: out[-1][1] = a + 8
     else: out.append([a, a + 8])
-open('$work/sweepcode_$name.txt', 'w').write(''.join('%06X-%06X\n' % (lo, hi) for lo, hi in out))"
-  swc=(--force-file $work/sweepcode_$name.txt --code-file $work/sweepcode_$name.txt)
+open('$work/' + '$tier' + '_$name.txt', 'w').write(''.join('%06X-%06X\n' % (lo, hi) for lo, hi in out))"; done
+  swc=(--force-file $work/tpcode_$name.txt --code-file $work/tpcode_$name.txt)
   pack() {  # NEAR GAP [--dma-data]; an image that does not fit is packed again tighter
     python3 $here/zonepack.py 0x200000 --rom $rom --use "$d/cpu:*" --dma-use "$d/dma:*" ${3:-} $recf \
       --near $work/targets.txt:$1 --gap $2 \
@@ -282,6 +300,11 @@ open('$work/sweepcode_$name.txt', 'w').write(''.join('%06X-%06X\n' % (lo, hi) fo
   pack 0x200 0x800 --dma-data '' --no-holes || pack 0x100 0x200 --dma-data '' --no-holes || pack 0x80 0x40 '' '' --no-holes ||
   pack 0x200 0x800 --dma-data c || pack 0x100 0x200 --dma-data c || pack 0x200 0x800 '' c || pack 0x100 0x200 '' c ||
   pack 0x200 0x800 --dma-data || pack 0x100 0x200 --dma-data || pack 0x200 0x800 || pack 0x100 0x200 || pack 0x80 0x40 || {
+    print -u2 "  $name: packed without the teleport runs' code (no room)"; swc=(--force-file $work/sweepcode_$name.txt --code-file $work/sweepcode_$name.txt)
+    pack 0x200 0x800 --dma-data c --no-holes || pack 0x100 0x200 --dma-data c --no-holes ||
+    pack 0x200 0x800 --dma-data '' --no-holes || pack 0x100 0x200 --dma-data '' --no-holes || pack 0x80 0x40 '' '' --no-holes ||
+    pack 0x200 0x800 --dma-data c || pack 0x100 0x200 --dma-data c || pack 0x200 0x800 '' c || pack 0x100 0x200 '' c ||
+    pack 0x200 0x800 --dma-data || pack 0x100 0x200 --dma-data || pack 0x200 0x800 || pack 0x100 0x200 || pack 0x80 0x40; } || {
     print -u2 "  $name: packed without the swept code (no room)"; swc=()
     pack 0x200 0x800 --dma-data c --no-holes || pack 0x100 0x200 --dma-data c --no-holes ||
     pack 0x200 0x800 --dma-data '' --no-holes || pack 0x100 0x200 --dma-data '' --no-holes || pack 0x80 0x40 '' '' --no-holes ||

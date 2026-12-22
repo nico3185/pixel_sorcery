@@ -97,6 +97,7 @@ Typical causes found so far: a timing rule (fix in `engine/src/bus.c` or the cyc
 
 ```sh
 engine/tools/robust.sh sh2 --mixed 30 --seeds 2   # every recording of a title, compiled and mixed
+engine/tools/robust_other.sh shp shc-sms  # the other consoles: each recording on the reference and the port
 engine/tools/nightly.sh [--commit]                   # all titles in parallel + the coverage KPI (no LLM)
 engine/.venv/bin/python -I engine/tools/kpi.py      # coverage KPIs per title -> docs/kpi/history.csv
 PS_INTERP=random:30:1 engine/.venv/bin/python engine/tools/sidebyside.py ...   # mixed mode
@@ -140,6 +141,15 @@ cd games/coi && PS_POLL_REPLAY=movies/play-XXXX.polls ./build/coi --headless --f
 5. Widescreen: find gameplay state, map id and camera X/Y by correlating RAM snapshots with
    the scroll registers (as done for COI), register them with `ps_wide_set_game`.
 
+Another console follows the same steps with its own tools, as SHP (Neo Geo Pocket Color,
+`engine/ngpc`, `engine/tools/ngpc`) and SHC-SMS (Master System, `engine/sms`, `engine/tools/sms`) do: a
+reference player on an emulator core that writes the executed-instruction map and the control flow (`ngp_ref`
+`NGP_PCS`/`NGP_FLOW`, `sms_ref` `SMS_PCS`/`SMS_FLOW`); a seeder (`ngp_seeds.py`, `sms_seeds.py`) that turns them into
+`recomp.json` seeds; a generator called from the title's `tools/generate.sh`, which also writes
+`build/converted.txt`; a self-check comparing the port with the reference at every poll (`selfcheck.py`,
+`robust_other.sh`); and teleport runs for coverage (`ngp_teleport_cover.py`, `games/shc-sms/tools/teleport.py`)
+whose `.pcs` maps go to `build/cover/`, where `kpi.py` reads them.
+
 ## 7. Every build, from a folder of your dumps
 
 A fresh checkout needs only your own dumps, in one folder, under any names (sub-folders and zips
@@ -175,6 +185,8 @@ Every later step reads `ROMS` only, so `make all` can be re-run any time; it reb
 | `make play TITLE=sh2` | builds if needed, then plays | its ROM |
 | `make shk1-rom` | `../roms/shk1.bin`, SHK1 for a Genesis | SH1 REV00, SHK, SH2 |
 | `make shbs-rom` | `../roms/shk_sh1.bin`, SHBS for a Genesis | SHK, SH1 |
+| `make build TITLE=shp` | `games/shp/build/shp`, SHP (Neo Geo Pocket Color) | `shp.ngc` |
+| `make build TITLE=shc-sms` | `games/shc-sms/build/shc-sms_oracle`, SHC-SMS (Master System): checked against the reference, no player window yet | `shc-sms-sms.sms` |
 | `make shcd` | `games/shcd/build/shcd_native` | a SHCD disc + its BIOS |
 | `make shcd-reference` | the same plus the emulator-core reference build | a SHCD disc + its BIOS |
 | `make sh-compilation` | `~/Documents/PixelSorcery/Ultimate SH (US)/ultimate.cue`, the Ultimate SH Mega CD disc, **alpha** (built in `build/ultimate-sh-US`; README: known issues) | a SHCD disc (US by default), SH1 (2, 3, SHK: their cards) |

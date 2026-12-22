@@ -115,6 +115,47 @@ static SDL_AudioDeviceID s_audio_dev = 0;
 static uint64_t s_frame_start = 0;
 static bool s_initialized = false;
 static int s_volume = 100;             /* settings menu volume (percent) */
+/* The console's screen (platform_set_screen; default the Mega Drive's 320x224): the window's logical size. A
+ * platform with its own size (the Neo Geo Pocket Color's 160x152) shows it at integer scales, and its frames may
+ * come upscaled (k*w x k*h: the upscalers) - the logical size stays the console's. */
+static int s_scr_w = GEN_RENDER_WIDTH, s_scr_h = GEN_RENDER_HEIGHT;
+static bool s_scr_custom;
+static int s_tex_w, s_tex_h;           /* the streaming texture's size */
+void platform_set_screen(int w, int h)
+{
+    bool live = s_window && s_scr_custom && (w != s_scr_w || h != s_scr_h);
+    int ow = s_scr_w, oh = s_scr_h;
+    s_scr_w = w; s_scr_h = h; s_scr_custom = true;
+    if (!live) return;
+    /* changed while running (the Neo Geo Pocket Color's ASPECT RATIO / ZOOM): the integer base, the logical size,
+     * and a window (not fullscreen) at the same whole multiple of the new size */
+#ifdef __APPLE__
+    { void metal_set_integer_base(int, int); metal_set_integer_base(w, h); }   /* harmless when not presenting with Metal */
+#endif
+    if (s_renderer) SDL_RenderSetLogicalSize(s_renderer, w, h);
+    if (!(SDL_GetWindowFlags(s_window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_MAXIMIZED))) {
+        int ww, wh; SDL_GetWindowSize(s_window, &ww, &wh);
+        int k = ww / ow < wh / oh ? ww / ow : wh / oh; if (k < 1) k = 1;
+        SDL_SetWindowSize(s_window, w * k, h * k);
+    }
+}
+bool platform_screen_custom(void) { return s_scr_custom; }
+/* the window's size in pixels (fullscreen: the display's; 0x0 headless) */
+void platform_output_size(int *w, int *h)
+{
+    *w = *h = 0;
+    if (s_window) SDL_GetWindowSizeInPixels(s_window, w, h);
+}
+/* A whole multiple k of the console's screen that covers the output, overflowing it by less than k pixels a side:
+ * shown cropped (the Neo Geo Pocket Color's view, sized by the frontend to the display: fullscreen with no bars and
+ * square, equal pixels). 0: letterboxed as usual. */
+int platform_cover_scale(int sw, int sh, int ow, int oh)
+{
+    if (sw <= 0 || sh <= 0 || ow <= 0 || oh <= 0) return 0;
+    int k = (ow + sw - 1) / sw, k2 = (oh + sh - 1) / sh; if (k2 > k) k = k2;
+    if (k < 1 || (long)sw * k - ow >= 2L * k || (long)sh * k - oh >= 2L * k) return 0;
+    return k;
+}
 
 /* Low-latency pacing (PS_FRAME_DELAY=auto|off|<ms>; the menu's LOW LATENCY is auto/off): sleep
  * for most of the frame, then poll input, run the frame and present just in time. auto adapts
@@ -310,8 +351,8 @@ bool platform_init(const char *window_title, int scale) {
     }
 
     extern int ps_wide_max_extra(void);
-    int w = (GEN_RENDER_WIDTH + 2 * ps_wide_max_extra()) * scale;
-    int h = GEN_RENDER_HEIGHT * scale;
+    int w = (s_scr_custom ? s_scr_w : GEN_RENDER_WIDTH + 2 * ps_wide_max_extra()) * scale;
+    int h = s_scr_h * scale;
 
     s_window = SDL_CreateWindow(
         window_title,
@@ -338,6 +379,7 @@ bool platform_init(const char *window_title, int scale) {
     if (s_metal_wanted()) {
         if (metal_present_init(s_window)) {
             s_metal = true;
+            if (s_scr_custom) { void metal_set_integer_base(int, int); metal_set_integer_base(s_scr_w, s_scr_h); }
             s_locked = true;
             goto renderer_done;
         }
@@ -350,6 +392,8 @@ bool platform_init(const char *window_title, int scale) {
         if (!s_window) { fprintf(stderr, "platform: SDL_CreateWindow failed: %s\n", SDL_GetError()); SDL_Quit(); return false; }
         SDL_StopTextInput();
     }
+    SDL_RaiseWindow(s_window);   /* in front, with the keyboard: started by another program (play_levels) it opened
+                                  * behind the window that launched it */
     /* OpenGL: its vsync swap waits for one refresh; the Metal renderer's drawable queue
      * made presents wait two refreshes at times (measured in fullscreen: 1252 missed
      * refreshes in 2400 frames, against 24 with OpenGL). SDL_RENDER_DRIVER overrides. */
@@ -376,12 +420,14 @@ bool platform_init(const char *window_title, int scale) {
     }
 
     /* Set logical size for aspect-ratio-correct scaling */
-    SDL_RenderSetLogicalSize(s_renderer, GEN_RENDER_WIDTH, GEN_RENDER_HEIGHT);
+    SDL_RenderSetLogicalSize(s_renderer, s_scr_custom ? s_scr_w : GEN_RENDER_WIDTH, s_scr_h);
+    if (s_scr_custom) SDL_RenderSetIntegerScale(s_renderer, SDL_TRUE);   /* whole multiples of a small screen */
 
+    s_tex_w = s_scr_custom ? s_scr_w : GEN_RENDER_MAX_WIDTH; s_tex_h = s_scr_h;
     s_texture = SDL_CreateTexture(s_renderer,
         SDL_PIXELFORMAT_XRGB8888,   /* Genesis Plus GX 32bpp writes 0x00RRGGBB */
         SDL_TEXTUREACCESS_STREAMING,
-        GEN_RENDER_MAX_WIDTH, GEN_RENDER_HEIGHT);
+        s_tex_w, s_tex_h);
     if (!s_texture) {
         fprintf(stderr, "platform: SDL_CreateTexture failed: %s\n", SDL_GetError());
         SDL_DestroyRenderer(s_renderer);
@@ -414,9 +460,21 @@ renderer_done: ;
 
 void platform_present_frame(const uint8_t *framebuffer) { platform_present_frame_w(framebuffer, GEN_RENDER_WIDTH); }
 
-void platform_present_frame_w(const uint8_t *framebuffer, int width) {
+/* a texture of at least w x h (frames of a custom screen may come upscaled) */
+static bool ensure_texture(int w, int h) {
+    if (!s_renderer) return false;
+    if (s_texture && w <= s_tex_w && h <= s_tex_h) return true;
+    if (s_texture) SDL_DestroyTexture(s_texture);
+    s_tex_w = w > s_tex_w ? w : s_tex_w; s_tex_h = h > s_tex_h ? h : s_tex_h;
+    s_texture = SDL_CreateTexture(s_renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, s_tex_w, s_tex_h);
+    return s_texture != NULL;
+}
+
+void platform_present_frame_w(const uint8_t *framebuffer, int width) { platform_present_frame_wh(framebuffer, width, GEN_RENDER_HEIGHT); }
+
+void platform_present_frame_wh(const uint8_t *framebuffer, int width, int height) {
     static int s_shown_w = GEN_RENDER_WIDTH;
-    if (s_record && width == GEN_RENDER_WIDTH)
+    if (s_record && width == GEN_RENDER_WIDTH && height == GEN_RENDER_HEIGHT)
         fwrite(framebuffer, 4, GEN_RENDER_WIDTH * GEN_RENDER_HEIGHT, s_record);
     if (s_ram_dir && s_frame_no % s_ram_every == 0) {
         char path[600];
@@ -446,7 +504,7 @@ void platform_present_frame_w(const uint8_t *framebuffer, int width) {
         { extern int ps_poll_fast_forward(void); extern int g_ps_boot_hidden; if ((ps_poll_fast_forward() && (g_ps_boot_hidden || s_frame_no % 30))) return; }
         double cost = ms_since(s_poll_t);
         s_cost_ms = cost > s_cost_ms ? cost : s_cost_ms * 0.98 + cost * 0.02;
-        metal_present_frame(framebuffer, width, GEN_RENDER_HEIGHT, cost);
+        metal_present_frame(framebuffer, width, height, cost);
         static uint64_t prev; static long gaps, frames;
         uint64_t now = SDL_GetPerformanceCounter();
         if (prev && getenv("PS_SLOW_LOG")) {
@@ -468,7 +526,7 @@ void platform_present_frame_w(const uint8_t *framebuffer, int width) {
 #endif
         return;
     }
-    if (!s_texture || !s_renderer) return;
+    if (!s_texture || !s_renderer || !ensure_texture(width, height)) return;
     { extern int ps_poll_fast_forward(void);       /* resuming: show 1 frame in 30 */
       extern int g_ps_boot_hidden; if ((ps_poll_fast_forward() && (g_ps_boot_hidden || s_frame_no % 30))) return; }
 
@@ -480,14 +538,24 @@ void platform_present_frame_w(const uint8_t *framebuffer, int width) {
         if (getenv("PS_SLOW_LOG")) fprintf(stderr, "catch-up: frame %ld not shown (%ld so far)\n", s_frame_no, s_caught);
         return;
     }
-    SDL_Rect src = { 0, 0, width, GEN_RENDER_HEIGHT };
-    if (width != s_shown_w) {                         /* 4:3 <-> widescreen */
+    SDL_Rect src = { 0, 0, width, height };
+    if (width != s_shown_w && !s_scr_custom) {        /* 4:3 <-> widescreen */
         SDL_RenderSetLogicalSize(s_renderer, width, GEN_RENDER_HEIGHT);
         s_shown_w = width;
     }
+    int ow = 0, oh = 0, kc = 0;
+    if (s_scr_custom && (long)width * s_scr_h == (long)height * s_scr_w) {
+        SDL_GetRendererOutputSize(s_renderer, &ow, &oh);
+        kc = platform_cover_scale(s_scr_w, s_scr_h, ow, oh);
+    }
+    if (kc) SDL_RenderSetLogicalSize(s_renderer, 0, 0);                      /* covering the output, cropped */
+    else if (s_scr_custom) SDL_RenderSetLogicalSize(s_renderer, s_scr_w, s_scr_h);   /* back from the menu's shape */
     SDL_UpdateTexture(s_texture, &src, framebuffer, width * 4);
     SDL_RenderClear(s_renderer);
-    SDL_RenderCopy(s_renderer, s_texture, &src, NULL);
+    if (kc) {
+        SDL_Rect dst = { (ow - s_scr_w * kc) / 2, (oh - s_scr_h * kc) / 2, s_scr_w * kc, s_scr_h * kc };
+        SDL_RenderCopy(s_renderer, s_texture, &src, &dst);
+    } else SDL_RenderCopy(s_renderer, s_texture, &src, NULL);
     double cost = ms_since(s_poll_t);
     s_cost_ms = cost > s_cost_ms ? cost : s_cost_ms * 0.98 + cost * 0.02;   /* rise fast, decay slow */
     if (cost > 8.0 && getenv("PS_SLOW_LOG"))      /* windowed: the frame's own work, vsync excluded */
@@ -609,13 +677,20 @@ void platform_set_volume(int percent) { s_volume = percent; }
 void platform_set_fullscreen(bool on) {
     if (s_window) SDL_SetWindowFullscreen(s_window, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 }
-void platform_show_frame(const uint32_t *pixels, int width) {
+void platform_show_frame(const uint32_t *pixels, int width) { platform_show_frame_wh(pixels, width, GEN_RENDER_HEIGHT); }
+void platform_show_frame_wh(const uint32_t *pixels, int width, int height) {
+    {   /* PS_SHOW_SHOT=file: the first picture shown this way (the settings menu) as a PNG, then quit (tests) */
+        const char *shot = getenv("PS_SHOW_SHOT");
+        if (shot && *shot) { extern bool ps_png_write(const char *, const uint8_t *, int, int);
+                             ps_png_write(shot, (const uint8_t *)pixels, width, height); platform_shutdown(); exit(0); }
+    }
 #ifdef __APPLE__
-    if (s_metal) { metal_present_frame((const uint8_t *)pixels, width, GEN_RENDER_HEIGHT, 0); return; }
+    if (s_metal) { metal_present_frame((const uint8_t *)pixels, width, height, 0); return; }
 #endif
-    if (!s_texture || !s_renderer) return;
-    SDL_Rect src = { 0, 0, width, GEN_RENDER_HEIGHT };
-    SDL_RenderSetLogicalSize(s_renderer, width, GEN_RENDER_HEIGHT);
+    if (!s_texture || !s_renderer || !ensure_texture(width, height)) return;
+    SDL_Rect src = { 0, 0, width, height };
+    if (!s_scr_custom) SDL_RenderSetLogicalSize(s_renderer, width, GEN_RENDER_HEIGHT);
+    else SDL_RenderSetLogicalSize(s_renderer, width, height);   /* the menu's own shape (a wide view: not stretched) */
     SDL_UpdateTexture(s_texture, &src, pixels, width * 4);
     SDL_RenderClear(s_renderer);
     SDL_RenderCopy(s_renderer, s_texture, &src, NULL);

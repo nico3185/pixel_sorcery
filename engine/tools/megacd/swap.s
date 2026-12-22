@@ -89,8 +89,7 @@ _start:
 	move.l	(%a0), %d0                      |  new image starts. Added against a one-poll drift that turned out
 	lea	absorb(%pc), %a2                |  to be collision data; EHZ1 is identical with it, not checked without
 	move.l	%a2, (%a0)
-	move.w	#0x2500, %sr
-	nop
+	move.w	#0x2500, %sr                   | a pending VBlank is taken right after this
 	nop
 	move.w	#0x2700, %sr
 	move.l	%d0, (%a0)

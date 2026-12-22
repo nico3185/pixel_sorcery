@@ -1,3 +1,9 @@
 [submodule "engine/ext/Genesis-Plus-GX"]
 	path = engine/ext/Genesis-Plus-GX
 	url = https://github.com/ekeeke/Genesis-Plus-GX.git
+[submodule "engine/ext/beetle-ngp"]
+	path = engine/ext/beetle-ngp
+	url = https://github.com/libretro/beetle-ngp-libretro.git
+[submodule "engine/ext/mgba"]
+	path = engine/ext/mgba
+	url = https://github.com/mgba-emu/mgba.git

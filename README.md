@@ -48,6 +48,8 @@ that maps them:
 | `qs-r1` | QuackShot Starring Donald Duck (REV01) | `qs_r1.bin` |
 | `woi` | World of Illusion Starring Mickey Mouse and Donald Duck (Europe) | `woi.md` |
 | `woi-us` | World of Illusion Starring Mickey Mouse and Donald Duck (USA) | `woi_us.bin` |
+| `shp` | Sonic the Hedgehog Pocket Adventure (Neo Geo Pocket Color; early) | `shp.ngc` |
+| `shc-sms` | Sonic Chaos (Master System; early) | `shc-sms-sms.sms` |
 | `shcd` | Sonic CD (Mega CD; reference player and our compilation disc only) | your own disc |
 
 ## Instruction coverage
@@ -57,31 +59,30 @@ full-game TAS input runs) is replayed on the native port and on the original, on
 of the game's code compiled and again with 30% of it sent through the interpreter. All of them
 match the original **exactly at every controller poll**. The table measures how much of each
 game that exercises (`engine/tools/kpi.py`, numbers from `docs/kpi/history.csv`,
-2026-11-01 14:52):
+2026-12-05 17:59):
 
 | Code | Instructions recompiled | Run in verified replays | Left to the interpreter | Recordings that MATCH (compiled / mixed) | Controller polls verified |
 |---|---:|---:|---:|---|---:|
-| SH1 | 28,475 | 17,848 (63%) | 0 | 79/79 / 79/79 | 903,121 |
-| SH2 | 55,404 | 35,412 (64%) | 0 | 74/74 / 74/74 | 2,395,821 |
-| SH3 | 83,845 | 34,484 (41%) | 0 | 75/75 / 75/75 | 540,346 |
-| SHK | 129,950 | 47,085 (36%) | 0 | 57/59 / 57/59 | 601,708 |
-| SH3K | 172,541 | 62,791 (36%) | 0 | 44/44 / 44/44 | 4,142,106 |
-| SHK2 | 45,165 | 25,893 (57%) | 0 | 70/70 / 70/70 | 445,246 |
-| SHK1 | 37,567 | 17,129 (46%) | 0 | 60/60 / 60/60 | 488,440 |
-| COI | 24,433 | 12,625 (52%) | 0 | 59/59 / 59/59 | 1,478,596 |
-| QS | 23,988 | 13,082 (55%) | 0 | 28/28 / 28/28 | 248,233 |
+| SH1 | 24,180 | 20,399 (84%) | 0 | 79/79 / 79/79 | 903,121 |
+| SH2 | 48,735 | 41,228 (85%) | 6 | 74/74 / 74/74 | 2,395,821 |
+| SH3 | 68,830 | 46,481 (68%) | 71 | 75/75 / 75/75 | 540,346 |
+| SHK | 119,352 | 55,974 (47%) | 64 | 57/59 / 57/59 | 601,708 |
+| SH3K | 188,193 | 88,959 (47%) | 137 | 44/44 / 44/44 | 4,142,106 |
+| SHK2 | 45,850 | 33,372 (73%) | 0 | 70/70 / 70/70 | 445,246 |
+| SHK1 | 37,241 | 20,834 (56%) | 27 | 60/60 / 60/60 | 488,440 |
+| COI | 23,587 | 12,632 (54%) | 0 | 59/59 / 59/59 | 1,478,596 |
+| QS | 23,163 | 13,085 (56%) | 1 | 28/28 / 28/28 | 248,233 |
 | QS-R1 | 23,377 | 10,737 (46%) | 0 | 3/3 / 3/3 | 121,457 |
-| WOI | 27,825 | 8,087 (29%) | 0 | 5/5 / 5/5 | 21,491 |
+| WOI | 27,391 | 13,062 (48%) | 33 | 5/5 / 5/5 | 21,491 |
 | WOI-US | 27,540 | 7,623 (28%) | 0 | 12/12 / 12/12 | 319,688 |
-| **All** | **680,110** | **292,796 (43%)** | **0** | **all** | **11,706,253** |
+| **All** | **657,439** | **364,386 (55%)** | **339** | **566/568 / 566/568** | **11,706,253** |
 
 - **Instructions recompiled:** 68000 instructions the recompiler turned into C.
 - **Run in verified replays:** of those, the ones the original actually executed during a
   recording whose replay matched. That is code proven equal in behaviour, not just compiled.
 - **Left to the interpreter:** instructions the original executed that the recompiler never
-  found. Zero everywhere: every instruction seen running is recompiled. Code nobody has reached
-  yet still runs, through a 68000 interpreter with an exact hand-over, so missing coverage
-  costs speed, not correctness.
+  had found when the table was made. These, and code nobody has reached yet, still run, through a
+  68000 interpreter with an exact hand-over, so missing coverage costs speed, not correctness.
 - Raising "run in verified replays" is the current work: static discovery, every act started
   from the games' level selects, and a novelty-seeking explorer, all automatic.
 
@@ -208,6 +209,7 @@ recompiling, verifying side by side, the Mega CD disc builder and relocator.
 | `engine/tools/megacd/` | Mega CD disc builder, loader, relocator, game-select menu |
 | `engine/src/` | Native runtime (video, sound, I/O, menus, sessions) + GPGX backend |
 | `engine/ext/Genesis-Plus-GX/` | Submodule: the reference (oracle) and the reference player |
+| `engine/ext/beetle-ngp/`, `engine/ext/mgba/` | Submodules: the references of the Neo Geo Pocket and Game Boy Advance work |
 | `games/<code>/` | Per game: `recomp.json` (addresses, seeds, hooks), audio driver, glue |
 
 ## Licence
