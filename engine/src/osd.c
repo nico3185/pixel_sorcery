@@ -115,15 +115,12 @@ int load_archive(char *filename, unsigned char *buffer, int maxsize, char *exten
     size_t nread = fread(buffer, 1, (size_t)size, f);
     fclose(f);
 
-    /* Set extension if requested */
+    /* The extension, as GPGX's own front ends give it (loadrom.c: char[4], compared upper-cased): the
+     * file name's last three characters - "sms", ".gg", ".sg", "bin" - which pick the system */
     if (extension) {
-        const char *dot = strrchr(filename, '.');
-        if (dot) {
-            strncpy(extension, dot, 15);
-            extension[15] = '\0';
-        } else {
-            strcpy(extension, ".bin");
-        }
+        size_t n = strlen(filename);
+        memcpy(extension, n >= 3 ? filename + n - 3 : "bin", 3);
+        extension[3] = '\0';
     }
 
     return (int)nread;

@@ -25,6 +25,7 @@ from capstone.m68k import *
 sys.path.insert(0, os.path.dirname(__file__))
 from analyze import GenesisROM, M68KAnalyzer
 from inputs_hash import inputs_hash
+import readable
 
 
 # ============================================================
@@ -117,6 +118,13 @@ def _timed(op, raw, c_code, addr=None):
         if c.startswith('if (!('):
             c += f' else {cyc(base, nxt)};'
         return f'{it}M68K_PRE(); {c}'
+    if (op & 0xFFC0) == 0x4EC0 and addr is not None and c_code.startswith('goto ') and (op & 0x3F) in (0x38, 0x39, 0x3A):
+        # JMP to a label in this region: an interrupt there returns to the target, as for BRA (it got
+        # CYC, a 0 return PC, where the target's name was loc_: c2bin.py, 23 statements in SHK2 and SH3K)
+        m, w = op & 0x3F, raw[2] << 8 | raw[3]
+        t = ((raw[2] << 24 | raw[3] << 16 | raw[4] << 8 | raw[5]) if m == 0x39
+             else (w - 0x10000 if w >= 0x8000 else w) + (addr + 2 if m == 0x3A else 0))
+        return f'{it}M68K_PRE(); CYCP({base}, 0x{t & 0xFFFFFF:06X}); {c_code}'
     if (op & 0xFFC0) in (0x4EC0, 0x4E80) or op in (0x4E75, 0x4E73, 0x4E77) or 'return' in c_code \
             or 'goto ' in c_code or 'func_table_' in c_code:
         return f'{it}M68K_PRE(); CYC({base}); {c_code}'
@@ -1527,6 +1535,15 @@ class CodeGenerator:
 
     def _flush(self):
         """Write changed outputs, drop generated files no longer produced."""
+        # names in the C (readable.py): every macro is the exact text it replaces, the compiled code is the same
+        if os.environ.get('PS_READABLE', '1') != '0':
+            nm = readable.Names(os.path.dirname(os.path.dirname(os.path.abspath(self.output_dir))))
+            for name in sorted(self.outputs):
+                if name.startswith('recomp_') and name.endswith('.c'):
+                    self.outputs[name] = '\n'.join(nm.apply(l) for l in self.outputs[name].split('\n'))
+            self.outputs['recomp_names.h'] = nm.header()
+        else:
+            self.outputs['recomp_names.h'] = '/* PS_READABLE=0: no names */\n'
         written = 0
         for name, text in self.outputs.items():
             path = os.path.join(self.output_dir, name)
@@ -1729,25 +1746,40 @@ class CodeGenerator:
         if start != reg_start:
             lines.append(f'    goto {self.analyzer.labels[start]};')
 
+        # Statements follow each other in address order, but the 68000 goes on at the byte after the
+        # instruction: when the next one emitted starts elsewhere (a decode inside the previous instruction -
+        # a table target landing mid-instruction - or a gap in the region), the previous one's fall-through
+        # is a jump to where the 68000 goes. SH1 $5442 move.b #0,$1a(a0) (6 bytes) went on into the
+        # interpreted decode at $5444 "ori.b #$1a,d0" (gluecheck.py).
+        prev_end = None
         for addr in insn_addrs:
             if addr not in self.analyzer.instructions:
                 continue
             mnemonic, op_str, size, raw = self.analyzer.instructions[addr]
+            if prev_end is not None and addr != prev_end:
+                if prev_end in insn_set:
+                    self.analyzer.labels.setdefault(prev_end, f'loc_{prev_end:06X}')
+                    lines.append(f'    goto {self.analyzer.labels[prev_end]}; /* the 68000 goes on at ${prev_end:06X} */')
+                else:
+                    lines.append(f'    {{ func_table_call(0x{prev_end:06X}); return; }} /* the 68000 goes on at ${prev_end:06X} */')
             c_lines = self.translator.translate_instruction(addr, mnemonic, op_str, raw, reg_start, reg_end)
             lines.extend(c_lines)
+            stops = re.match(r'(bra|jmp|rts|rte|rtr)\b', mnemonic) or any('m68k_interp_run(' in l for l in c_lines)
+            prev_end = None if stops else addr + size
 
         # If function didn't end with RTS/RTE/JMP/BRA, it falls through to the
         # next function. Generate a call to the next function so execution continues.
         # Skip if the last emitted line already returns (e.g. func_table_call + return).
         func = region[-1]
-        if not func['has_return'] and next_func:
+        if not func['has_return']:      # the ROM's last function too: the 68000 goes on past it (gluecheck.py)
             # Check if the last line is an unconditional return/jump.
             # Conditional returns (inside if) still need fall-through.
             last_code = lines[-1].strip() if lines else ''
-            needs_fallthrough = True
+            # Whether the last instruction can go on (prev_end: not BRA/JMP/RTS/RTE/RTR nor interpreted). A
+            # return inside the line is not enough: SHK $030002 dbra d1 ends its region, its taken branch is a
+            # "{ func_table_call(..); return; }" and its count-out went on to nothing (gluecheck.py).
+            needs_fallthrough = prev_end is not None
             if last_code == 'return;' or last_code.endswith('/* RTE */'):
-                needs_fallthrough = False
-            elif '{ func_table_call(' in last_code and 'return; }' in last_code and not last_code.startswith('if'):
                 needs_fallthrough = False
             if needs_fallthrough:
                 # Fall through to the byte after the last instruction, not to the next
@@ -1757,7 +1789,8 @@ class CodeGenerator:
                 # instead of the rts at $B116: $FFF786 = $75, RAM diverged on every long play.
                 last = [a for a in insn_addrs if a in self.analyzer.instructions][-1]
                 ft = last + self.analyzer.instructions[last][2]
-                next_name = next_func['name'] if ft == next_func['start'] else f'${ft:06X}, next function {next_func["name"]}'
+                next_name = (f'${ft:06X}, no function after' if not next_func else next_func['name'] if ft == next_func['start']
+                             else f'${ft:06X}, next function {next_func["name"]}')
                 lines.append(f'    /* Fall through to next function */')
                 lines.append(f'    func_table_tail(0x{ft:06X}); /* {next_name} */')
 
@@ -1819,7 +1852,8 @@ class CodeGenerator:
         lines.append('')
         common = ['/* Auto-generated: helpers every chunk uses (stable: chunks do not depend on the',
                   ' * function list, so adding functions recompiles only the chunks that change) */',
-                  '#ifndef RECOMP_COMMON_H', '#define RECOMP_COMMON_H', '', '#include <genrecomp/genrecomp.h>', '']
+                  '#ifndef RECOMP_COMMON_H', '#define RECOMP_COMMON_H', '', '#include <genrecomp/genrecomp.h>',
+                  '#include "recomp_names.h"', '']
         # MSVC-compatible helpers for post-increment/pre-decrement addressing modes
         common.append('/* Post-increment read: read from (An) then An += size */')
         for sz in [8, 16, 32]:
@@ -1876,7 +1910,8 @@ def main():
     args = parser.parse_args()
 
     import json
-    cfg = json.load(open(args.config)) if args.config else {}
+    import recomp_config
+    cfg = recomp_config.load(args.config)   # recomp.json + recomp_data.json
     print(f"=== genrecomp recompiler: {cfg.get('title', args.rom)} ===\n")
 
     rom = GenesisROM(args.rom)

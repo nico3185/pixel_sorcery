@@ -10,6 +10,7 @@ const uint32_t *ps_m68k_hook_pc = NULL;
 uint32_t (*const *ps_m68k_hook_fn)(void) = NULL;
 int ps_m68k_nhooks = 0;
 void (*ps_z80_game_driver)(void *) = NULL;
+void (*ps_z80_game_drivers)(void) = NULL;             /* one driver per title here */
 const unsigned char *ps_z80_game_image = NULL;
 unsigned int ps_z80_game_image_len = 0;
 const char **ps_cheat_names_p = s_no_cheats;

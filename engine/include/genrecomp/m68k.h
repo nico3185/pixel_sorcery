@@ -468,14 +468,15 @@ static inline unsigned m68k_cyc_divs(int32_t d, int16_t s)
     if (_m68_s) { g_cyc += m68k_cyc_divu(_m68_d, _m68_s); \
         if ((_m68_d >> 16) < _m68_s && (int)(g_cyc - g_refresh) >= 0) g_refresh += 128 * 7; } /* DIV hides a refresh */ \
     if (_m68_s == 0) { \
-        /* Division by zero — would trigger exception in real hardware */ \
+        /* division by zero: C cleared, then the zero-divide exception (vector 5), as the 68000 */ \
         g_m68k.flag_C = false; \
+        recomp_m68k_exception(5); \
         break; \
     } \
     uint32_t _m68_q = _m68_d / (uint32_t)_m68_s; \
     uint32_t _m68_rem = _m68_d % (uint32_t)_m68_s; \
     if (_m68_q > 0xFFFF) { \
-        /* Overflow */ \
+        /* overflow: V set, register kept; N/Z as the 68000 leaves them (SingleStepTests; GPGX sets N, isa_check.py) */ \
         g_m68k.flag_V = true; \
         g_m68k.flag_C = false; \
     } else { \
@@ -494,6 +495,7 @@ static inline unsigned m68k_cyc_divs(int32_t d, int16_t s)
         if ((int)(g_cyc - g_refresh) >= 0) g_refresh += 128 * 7; } /* DIV hides a refresh */ \
     if (_m68_s == 0) { \
         g_m68k.flag_C = false; \
+        recomp_m68k_exception(5); \
         break; \
     } \
     /* 64-bit: $80000000 / -1 overflows int32_t, which traps on x86 (SIGFPE) */ \

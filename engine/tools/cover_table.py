@@ -13,7 +13,7 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FOCUS = ['sh1', 'sh2', 'sh3', 'shk', 'sh3k', 'shk2', 'shk1', 'coi',
-         'qs', 'woi-us']
+         'qs', 'woi-us', 'shp', 'shc-sms']
 
 
 def main():
@@ -48,7 +48,7 @@ def main():
               f"({b.get('coverage_pct', '?')}% -> {k['coverage_pct']:.2f}%) | "
               f"{cell(k['interpreted_only'], b.get('interpreted_only'))} | "
               f"{cell(k.get('suspects_strong', 0), b.get('suspects_strong'))} | "
-              f"{cell(k['functions_never_entered'], b.get('functions_never_entered'))} |")
+              f"{cell(k.get('functions_never_entered', 0), b.get('functions_never_entered'))} |")   # other consoles: none
 
 
 if __name__ == '__main__':

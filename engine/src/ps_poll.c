@@ -65,9 +65,84 @@ static uint32_t fnv(const uint8_t *p, size_t n)
     return h;
 }
 
+/* PS_TELEPORT=PLX,PLY,CAMX,CAMY,MAXX,MAXY,KIND,EVERY,SEED[,FROM[,XR,YR[,LIM]]] (hex addresses; KIND c or l): from poll FROM (a
+ * level start's end: a start that passes through a level on its way - SH3's - is not disturbed), once in a level
+ * (game mode $0C at $F600) for 120 frames, every EVERY frames the player (words at PLX, PLY) and the camera (CAMX, CAMY) are put at
+ * a random spot of the act - code that only places far along it run (objects, events, water, bosses), for coverage
+ * (engine/tools/teleport_cover.py). Checked at each poll, counted in the level's own frames: the cartridge, the native
+ * port and a Mega CD disc (lag frames of its own) teleport alike on the same game frame. The act's extent: KIND c, the camera limits (words at
+ * MAXX, MAXY; SH1, 2); KIND l, the layout header's size in 128-px blocks (words at MAXX, MAXY; SH3's engine) */
+static void teleport(long n)
+{
+    static int tp = -1; static unsigned px, py, cx_, cy_, mx, my, ev, seed, rxa, rya, lim; static char k; static long tin = -1, from;
+    if (tp < 0) { tp = 0; const char *e = getenv("PS_TELEPORT");
+        if (e && sscanf(e, "%x,%x,%x,%x,%x,%x,%c,%u,%u,%ld,%x,%x,%x", &px, &py, &cx_, &cy_, &mx, &my, &k, &ev, &seed, &from, &rxa, &rya, &lim) >= 9 && ev) tp = 1; }
+    if (!tp || n < from) return;
+#define TPW(a) ((unsigned)READ_BYTE(work_ram, (a) & 0xFFFF) << 8 | READ_BYTE(work_ram, ((a) + 1) & 0xFFFF))
+#define TPS(a, v) do { WRITE_BYTE(work_ram, (a) & 0xFFFF, ((v) >> 8) & 0xFF); WRITE_BYTE(work_ram, ((a) + 1) & 0xFFFF, (v) & 0xFF); } while (0)
+    /* counted in game frames - the level frame counter ($FFFE04 in every Sonic), not polls: a lag frame still reads
+     * the pad in SH1's VBlank, and a disc has lag frames of its own - by polls its teleports landed a frame off */
+    /* the game's own RAM (Sonic's by default) - PS_TELE_MODE=ADDR=VV (byte) or ADDR=VVVV (word): "in a level";
+     * PS_TELE_CLOCK=ADDR: a word counting game frames; PS_TELE_LIVES=ADDR=VV: lives refilled (none: left alone) -
+     * the Disney games (teleport_cover.py TELE) */
+    static int gi = 0, mw; static unsigned ma = 0xF600, mv = 0x0C, mm = 0x7F, ca = 0xFE04, la = 0xFE12, lv = 9, lon = 1;
+    if (!gi) { gi = 1; const char *e; char vs[16];
+        if ((e = getenv("PS_TELE_MODE")) && sscanf(e, "%x=%15s", &ma, vs) == 2) { mw = strlen(vs) > 2; mv = (unsigned)strtoul(vs, 0, 16); mm = mw ? 0xFFFF : 0xFF; }
+        if ((e = getenv("PS_TELE_CLOCK"))) ca = (unsigned)strtoul(e, 0, 16);
+        if ((e = getenv("PS_TELE_LIVES"))) { if (sscanf(e, "%x=%x", &la, &lv) != 2) lon = 0; } }
+    if (((mw ? TPW(ma) : READ_BYTE(work_ram, ma & 0xFFFF)) & mm) != mv) { tin = -1; return; }
+    static unsigned lastfc = 0x10000; unsigned fc = TPW(ca);
+    if (fc == lastfc) return;
+    /* the counter going back: the act restarted (a death, a reload) - counted from there again, its first 120 frames
+     * left alone. Counted on (fc - tin wrapping to 65520...), a teleport landed mid-reload: the game faulted */
+    if (lastfc != 0x10000 && ((fc - lastfc) & 0xFFFF) > 0x8000) tin = -1;
+    lastfc = fc;
+    if (tin < 0) tin = fc;
+    unsigned el = (fc - (unsigned)tin) & 0xFFFF;
+    if (el < 120 || el % ev) return;
+    unsigned cmx, cmy;
+    if (k == 'l') { unsigned w = TPW(mx) * 128, h = TPW(my) * 128; cmx = w > 320 ? w - 320 : 0; cmy = h > 224 ? h - 224 : 0; }
+    else { cmx = TPW(mx); cmy = TPW(my); }
+    if (cmx > 0x7000) cmx = 0x7000;
+    if (cmy > 0x1000) cmy = 0x1000;
+    /* LIM: the game's own camera limits at that moment (words min X, max X, min Y, max Y: SH3's Camera_min_X_pos
+     * $EE14...): the hop stays where the camera may go. Past them, Angel Island 1's background deformation (its
+     * line table indexed by the background camera) ran over RAM up to the VBlank routine byte: the game faulted */
+    unsigned x0 = 0, y0 = 0;
+    if (lim) {
+        unsigned a = TPW(lim), b = TPW(lim + 2), c = TPW(lim + 4), d = TPW(lim + 6);
+        if (a <= cmx) x0 = a;
+        if (b < cmx && b >= x0) cmx = b;
+        if (c <= cmy && !(c & 0x8000)) y0 = c;
+        if (d < cmy && d >= y0) cmy = d;
+    }
+    seed = seed * 1103515245u + 12345u; unsigned x = x0 + (seed >> 8) % (cmx - x0 + 1);
+    seed = seed * 1103515245u + 12345u; unsigned y = y0 + (seed >> 8) % (cmy - y0 + 1);
+    TPS(cx_, x); TPS(cy_, y); TPS(px, x + 0xA0); TPS(py, y + 0x60);
+    /* XR,YR: the level drawer's own copy of the camera, rounded to its 16-px blocks (SH3's Camera_X/Y_pos_rounded),
+     * moved along: left behind, the drawer took the hop for thousands of pixels of scrolling to draw column by column,
+     * ran past its buffers and the game faulted */
+    if (rxa) { TPS(rxa, x & ~0xFu); TPS(rya, y & ~0xFu); }
+    if (getenv("PS_TELE_DEBUG")) fprintf(stderr, "teleport: poll %ld frame %u camera %X,%X (limits %X,%X)\n", n, el, x, y, cmx, cmy);
+    if (lon) WRITE_BYTE(work_ram, la & 0xFFFF, lv);   /* lives ($FFFE12 in every Sonic): no game over back to the title mid-run */
+    {   /* PS_TELE_SET=ADDR=VV[VV][,...]: a state set at each teleport too (teleport_cover.py's plans: 50 rings and 7
+         * emeralds for Super Sonic, a shield bit...); 2 hex digits write a byte, 4 a word */
+        static int ns = -1; static unsigned sa[16], sv[16], sw[16];
+        if (ns < 0) { ns = 0; const char *e = getenv("PS_TELE_SET");
+            for (const char *q = e; q && *q && ns < 16; ) {
+                unsigned a, v; int p0 = 0, p1 = 0;
+                if (sscanf(q, "%x=%n%x%n", &a, &p0, &v, &p1) == 2) { sa[ns] = a; sv[ns] = v; sw[ns] = (p1 - p0) > 2; ns++; }
+                q = strchr(q, ','); if (q) q++; } }
+        for (int i = 0; i < ns; i++) { if (sw[i]) TPS(sa[i], sv[i]); else WRITE_BYTE(work_ram, sa[i] & 0xFFFF, sv[i] & 0xFF); }
+    }
+#undef TPW
+#undef TPS
+}
+
 static void on_poll(void)
 {
     long n = s_poll++;
+    teleport(n);
 #ifndef PS_NATIVE
     if (s_alog && !s_fm_w && fm_write) { s_fm_w = fm_write; fm_write = alog_fm; psg_write_hook = alog_psg; }
 #endif
@@ -108,18 +183,23 @@ static void on_poll(void)
         else { s_cur[0] = s_cur[1] = 0; }
         input.pad[0] = s_cur[0]; input.pad[PS_PAD_INDEX(1)] = s_cur[1];
     }
-#ifndef PS_NATIVE
-    {   /* PS_STATE_AT_READ=N:FILE: work RAM (64 KB, 68000 order), video RAM (64 KB) and the palette (128 bytes) at pad
-         * read N - the one point where a disc build and its cartridge have run the same game logic, whatever their
-         * timing (render_compare.py: a palette written mid-frame lands a few cycles apart) */
+    {   /* PS_STATE_AT_READ=N:FILE: work RAM (64 KB, 68000 order), video RAM (64 KB, 68000 order) and the palette
+         * (64 words of 9-bit BBBGGGRRR, little-endian as GPGX keeps them) at pad read N - the one point where a disc
+         * build and its cartridge have run the same game logic, whatever their timing (render_compare.py: a palette
+         * written mid-frame lands a few cycles apart). The same file on the native port and on GPGX */
         static long sr = -2; static const char *sf;
         if (sr == -2) { const char *e = getenv("PS_STATE_AT_READ"); sr = -1; if (e && strchr(e, ':')) { sr = atol(e); sf = strchr(e, ':') + 1; } }
         if (n == sr) { FILE *f = fopen(sf, "wb");
             if (f) { for (int i = 0; i < 0x10000; i++) fputc(READ_BYTE(work_ram, i), f);
+#ifdef PS_NATIVE
+                     fwrite(g_ps_vdp.vram, 1, 0x10000, f);
+                     for (int i = 0; i < 64; i++) { fputc(g_ps_vdp.cram[i] & 0xFF, f); fputc(g_ps_vdp.cram[i] >> 8, f); }
+#else
                      for (int i = 0; i < 0x10000; i++) fputc(READ_BYTE(vram, i), f);
-                     fwrite(cram, 1, 0x80, f); fclose(f); } }
-    }
+                     fwrite(cram, 1, 0x80, f);
 #endif
+                     fclose(f); } }
+    }
     if (s_rec) {
         fprintf(s_rec, "%04X %04X\n", input.pad[0], input.pad[PS_PAD_INDEX(1)]);
         if (n % 60 == 0) fflush(s_rec);             /* crash reports keep the last second of input */

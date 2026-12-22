@@ -50,11 +50,11 @@ static uint32_t s_pcring[512]; static unsigned s_pcpos;
 static int s_spmin_on; static uint32_t s_spmin = 0xFFFFFF; static int s_badread;
 static void pc_hook(hook_type_t t, int w, unsigned int a, unsigned int v) {
     (void)w; (void)v;
-    {   /* PS_ITRACE=FROM-TO: every main 68000 instruction of those frames (stderr: frame PC SR SP) */
+    {   /* PS_ITRACE=FROM-TO: every main 68000 instruction of those frames (stderr: frame PC SR SP, cy = the CPU's cycle count in the frame, master clocks) */
         static long f0 = -2, f1; static long n;
         if (f0 == -2) { const char *e = getenv("PS_ITRACE"); f0 = -1; if (e) sscanf(e, "%ld-%ld", &f0, &f1); }
         if (t == HOOK_M68K_E && f0 >= 0 && s_cur_frame >= f0 && s_cur_frame <= f1 && n++ < 2000000)
-            fprintf(stderr, "it %u %06X %04X %06X d0 %08X a0 %08X a1 %08X d1 %08X d2 %08X d7 %08X a4 %08X a5 %08X\n", s_cur_frame, a & 0xFFFFFF, m68k_get_reg(M68K_REG_SR), m68k_get_reg(M68K_REG_SP) & 0xFFFFFF, m68k_get_reg(M68K_REG_D0), m68k_get_reg(M68K_REG_A0), m68k_get_reg(M68K_REG_A1), m68k_get_reg(M68K_REG_D1), m68k_get_reg(M68K_REG_D2), m68k_get_reg(M68K_REG_D7), m68k_get_reg(M68K_REG_A4), m68k_get_reg(M68K_REG_A5));
+            fprintf(stderr, "it %u %06X %04X %06X cy %u d0 %08X a0 %08X a1 %08X d1 %08X d2 %08X d7 %08X a4 %08X a5 %08X\n", s_cur_frame, a & 0xFFFFFF, m68k_get_reg(M68K_REG_SR), m68k_get_reg(M68K_REG_SP) & 0xFFFFFF, (unsigned)m68k.cycles, m68k_get_reg(M68K_REG_D0), m68k_get_reg(M68K_REG_A0), m68k_get_reg(M68K_REG_A1), m68k_get_reg(M68K_REG_D1), m68k_get_reg(M68K_REG_D2), m68k_get_reg(M68K_REG_D7), m68k_get_reg(M68K_REG_A4), m68k_get_reg(M68K_REG_A5));
     }
     /* stops once a game running from program/word RAM ($020000-$23FFFF) reaches the BIOS
      * ROM below $020000 or its error slots ($FFFD18-$FFFD1F): a jump the relocation missed */
@@ -276,6 +276,13 @@ int main(int argc, char *argv[]) {
         for (int y = 0; y < h; y++)
             memcpy(present + y * GEN_RENDER_WIDTH * 4, src + y * bitmap.pitch, (size_t)w * 4);
         { extern long ps_frames; ps_frames++; }   /* frames since power-on: the frame column of PS_WATCH and PS_CHECKPOINTS */
+#ifdef M68K_OVERCLOCK_SHIFT
+        {   /* PS_M68K_SPEED=PCT (diagnostic builds with -DM68K_OVERCLOCK_SHIFT=20 only): the main 68000 at PCT% of its
+             * speed (101: a little faster) - does a disc's divergence come from its CPU getting less done a frame? */
+            static int init; if (!init) { init = 1; const char *e = getenv("PS_M68K_SPEED");
+                if (e) m68k.cycle_ratio = (int)(((long long)1 << M68K_OVERCLOCK_SHIFT) * 100 / atof(e)); }
+        }
+#endif
         {   /* PS_POKE=ADDR=VAL@FRAME[,...]: one work-RAM byte written at that frame (as the tracer's: put a
              * player where a bug is, on the cartridge and on the disc alike) */
             extern long ps_frames; static int pn = -1; static unsigned pa[64], pv[64]; static long pf[64];

@@ -32,6 +32,8 @@ games/**/*.md
 *.zip
 *.7z
 games/*/src/recomp/
+# HD pack dumps, packs and AI/algorithmic upscales: the game's own art (engine/tools/ngpc/hdpack.py)
+games/*/hd/
 games/*/disasm/
 # Third-party input movies and recorded polls
 *.gmv

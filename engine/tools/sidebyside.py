@@ -49,7 +49,7 @@ def generated_stale(game):
         sys.path.insert(0, rdir)
         from inputs_hash import inputs_hash
         return open(stamp).read().strip() != inputs_hash(os.path.join(game, 'recomp.json'))
-    inputs = [os.path.join(game, 'recomp.json')] + [os.path.join(rdir, f) for f in os.listdir(rdir) if f.endswith('.py')]
+    inputs = [p for p in (os.path.join(game, 'recomp.json'), os.path.join(game, 'recomp_data.json')) if os.path.exists(p)] + [os.path.join(rdir, f) for f in os.listdir(rdir) if f.endswith('.py')]
     return max(os.path.getmtime(p) for p in inputs) > max(os.path.getmtime(p) for p in gen)
 
 

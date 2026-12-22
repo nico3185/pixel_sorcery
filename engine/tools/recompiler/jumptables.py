@@ -13,6 +13,8 @@ import json, struct, sys
 rom = open(sys.argv[1], 'rb').read()
 cfg_path = sys.argv[2]
 cfg = json.load(open(cfg_path))
+if not isinstance(cfg.get('seeds'), dict):                # not a 68000 title (SMS: a list of Z80 entries)
+    sys.exit(0)
 disp = {int(k, 16): v for k, v in cfg.get('dispatchers', {}).items()}
 
 w = lambda a: struct.unpack('>H', rom[a:a + 2])[0]
@@ -33,6 +35,18 @@ def find_dispatchers():
             if jmp != (0x4ED0 | reg): continue
             if nxt == (0xD1C0 | reg << 9): found[a] = 'rel16'      # adda.l d0,aN
             elif nxt == (0x2040 | reg << 9): found[a] = 'abs16'    # movea.l d0,aN
+    # move.w|b d16(a0),d0 / add.w d0,d0 / adda.w (aN,d0.w),aN / jmp (aN)  (QS's $B6B6): rel16
+    for b in range(4, len(rom) - 10, 2):
+        if w(b) != 0xD040: continue
+        m = w(b + 2); reg = m & 7
+        if m != (0xD0F0 | reg << 9 | reg) or w(b + 4) != 0x0000 or w(b + 6) != (0x4ED0 | reg): continue
+        if w(b - 4) in (0x3028, 0x1028): found[b - 4] = 'rel16'
+    # a ROM image repeating its code (QS-R1: the same 256 KB at +$40000, +$80000, +$C0000): keep the
+    # lowest copy, the one the game runs
+    for d in sorted(found):
+        for lo in range(d - 0x10000, -1, -0x10000):
+            if lo in found and rom[lo - 0x800:lo + 0x800] == rom[d - 0x800:d + 0x800]:
+                del found[d]; break
     return found
 
 if not cfg.get('dispatchers') or '--auto' in sys.argv:
@@ -61,6 +75,24 @@ def table_before(call):
         if op in (0x43F9, 0x227C): return struct.unpack('>I', rom[a + 2:a + 6])[0] & 0xFFFFFF
     return None
 
+try:
+    import capstone
+    _md = capstone.Cs(capstone.CS_ARCH_M68K, capstone.CS_MODE_BIG_ENDIAN | capstone.CS_MODE_M68K_000)
+except ImportError:
+    _md = None
+
+def decodes(a, n=96):
+    """the code at a decodes to a terminator (rts, rte, jmp, bra) without an invalid word"""
+    if _md is None: return True
+    for _ in range(n):
+        i = next(_md.disasm(rom[a:a + 10], a), None)
+        if i is None: return False
+        if i.mnemonic in ('rts', 'rte', 'rtr', 'jmp', 'bra', 'bra.s', 'bra.w') or i.mnemonic.startswith('bra'):
+            return True
+        if i.mnemonic in ('illegal',) or i.mnemonic.startswith('dc.'): return False
+        a += i.size
+    return True
+
 new = {}
 for d, kind in disp.items():
     for c in calls(d):
@@ -83,7 +115,9 @@ for d, kind in disp.items():
             v = w(e)
             tgt = (t + s16(v)) if kind == 'rel16' else v      # abs16: moveq #0 + move.w = zero-extended
             if tgt & 1 or not 0x200 <= tgt < len(rom) or (kind == 'rel16' and tgt <= e): break
+            if kind == 'rel16' and v >= 0x2000: break          # the code after the table (a jsr is $4EBA): not an offset
             if w(tgt) in (0x0000, 0xFFFF): break                # data, not code
+            if not decodes(tgt): break
             first = tgt if first is None or tgt < first else first
             new[f'0x{tgt:06X}'] = f'sub_{tgt:06X}'
 added = {k: v for k, v in new.items() if k not in cfg['seeds']}

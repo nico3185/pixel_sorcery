@@ -35,8 +35,9 @@ NATIVE_ONLY = not os.path.exists(os.path.join(ROOT, 'engine', 'ext', 'Genesis-Pl
 
 
 def native_port(folder):
-    try: return 'genrecomp_native' in open(os.path.join(ROOT, 'games', folder, 'CMakeLists.txt')).read()
+    try: s = open(os.path.join(ROOT, 'games', folder, 'CMakeLists.txt')).read()
     except OSError: return False
+    return 'genrecomp_native' in s or 'engine/ngpc' in s     # the Mega Drive's native build, or the NGPC platform's
 
 
 def titles_py():
@@ -63,7 +64,8 @@ def titles_py():
             if base.startswith(d + '-'):           # the other region: Europe here (USA name -> its base)
                 n = re.sub(r' \(.*\)$', '', n)
                 return re.sub(re.escape('-' + base[len(d) + 1:]) + '$', '', n, flags=re.I) + ' (Europe)'
-        return d
+        try: return json.load(open(os.path.join(ROOT, 'games', d, 'recomp.json'))).get('title') or d   # as ps_name
+        except (OSError, ValueError): return d
     return [(d, code.get(d, d), name(d)) for d in ordered]
 
 

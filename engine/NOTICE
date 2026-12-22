@@ -29,3 +29,22 @@ Genesis Plus GX — non-commercial licence
   core (core/sound/ym3438.c) is LGPL-2.1-or-later.
 
   Full text, verbatim from the submodule: LICENSES/Genesis-Plus-GX.txt
+
+
+mGBA - MPL-2.0
+--------------
+
+  https://github.com/mgba-emu/mgba
+  Git submodule at ext/mgba, tag 0.10.5 (not copied into this repository).
+  Copyright (c) 2013-2025 Jeffrey Pfau and contributors.
+  Linked only by the Game Boy Advance reference build (gba/: gba_ref, the tracer).
+  Full text, verbatim from the submodule: LICENSES/mgba.txt
+
+Beetle NeoPop (Mednafen NGP core) - GPL-2.0-or-later
+----------------------------------------------------
+
+  https://github.com/libretro/beetle-ngp-libretro
+  Git submodule at ext/beetle-ngp (not copied into this repository).
+  NeoPop (c) 2001-2002 neopop_uk; Mednafen modifications; Fuse Z80 core; Blargg T6W28 APU.
+  Linked only by the Neo Geo Pocket Color reference and oracle builds (ngpc/).
+  Full text, verbatim from the submodule: LICENSES/beetle-ngp.txt

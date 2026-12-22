@@ -40,9 +40,9 @@ static const char *k_shader =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct V { float4 pos [[position]]; float2 uv; };\n"
-    "vertex V vs(uint id [[vertex_id]]) {\n"
+    "vertex V vs(uint id [[vertex_id]], constant float4 &r [[buffer(0)]]) {\n"
     "    float2 p = float2((id << 1) & 2, id & 2);\n"          /* one triangle covering the viewport */
-    "    V o; o.pos = float4(p * 2.0 - 1.0, 0, 1); o.uv = float2(p.x, 1.0 - p.y); return o; }\n"
+    "    V o; o.pos = float4(p * 2.0 - 1.0, 0, 1); o.uv = r.xy + float2(p.x, 1.0 - p.y) * r.zw; return o; }\n"
     "fragment float4 fs(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
     "    return float4(t.sample(s, in.uv).rgb, 1); }\n";
 
@@ -164,6 +164,10 @@ double metal_latency_ms(void) {
     return r;
 }
 
+/* a console screen shown at whole multiples only (platform_set_screen: the NGPC's 160x152), 0: any size */
+static int s_int_w, s_int_h;
+void metal_set_integer_base(int w, int h) { s_int_w = w; s_int_h = h; }
+
 void metal_present_frame(const uint8_t *xrgb, int w, int h, double poll_ms_ago) {
     @autoreleasepool {
         double poll_t = CACurrentMediaTime() - poll_ms_ago / 1000.0;
@@ -206,7 +210,18 @@ void metal_present_frame(const uint8_t *xrgb, int w, int h, double poll_ms_ago) 
         id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
         double ar = (double)w / h, vw = dw, vh = dh;     /* letterbox, square logical pixels */
         if (vw / vh > ar) vw = vh * ar; else vh = vw / ar;
+        if (s_int_w > 0 && vw >= s_int_w && (long)w * s_int_h == (long)h * s_int_w) {   /* the screen's shape (not the menu's) */ int k = (int)(vw / s_int_w); vw = (double)s_int_w * k; vh = (double)s_int_h * k; }
+        float uvr[4] = { 0, 0, 1, 1 };
+        int platform_cover_scale(int, int, int, int);
+        int kc = s_int_w > 0 && (long)w * s_int_h == (long)h * s_int_w ? platform_cover_scale(s_int_w, s_int_h, dw, dh) : 0;
+        if (kc) {                                        /* covering the drawable, the overflow cropped */
+            double fw = (double)s_int_w * kc, fh = (double)s_int_h * kc;
+            uvr[0] = (float)((fw - dw) / 2 / fw); uvr[1] = (float)((fh - dh) / 2 / fh);
+            uvr[2] = (float)(dw / fw); uvr[3] = (float)(dh / fh);
+            vw = dw; vh = dh;
+        }
         [e setViewport:(MTLViewport){ (dw - vw) / 2, (dh - vh) / 2, vw, vh, 0, 1 }];
+        [e setVertexBytes:uvr length:sizeof uvr atIndex:0];
         [e setRenderPipelineState:s_pipe];
         [e setFragmentTexture:s_tex atIndex:0];
         [e setFragmentSamplerState:s_samp atIndex:0];

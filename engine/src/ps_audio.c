@@ -200,11 +200,27 @@ void ps_audio_add_driver(void (*run)(PsZ80 *), const unsigned char *image, unsig
     if (!s_driver) s_driver = run;
 }
 
+/* A cartridge with several drivers (the DC Collection: its menu's, then the chosen game's): the
+ * title's z80_driver.c points this at a function registering them all (ps_audio_add_driver);
+ * z80_driver.sh writes it from audio/driver.json "extra". NULL: one driver. */
+#if defined(PS_MULTI)
+extern void (*ps_z80_game_drivers)(void);
+#elif defined(_MSC_VER)
+extern void (*ps_z80_game_drivers)(void);
+void (*ps_z80_game_drivers_ps_default)(void) = NULL;
+PS_ALTNAME(ps_z80_game_drivers, ps_z80_game_drivers_ps_default)
+#elif defined(__MINGW32__)
+extern void (*ps_z80_game_drivers)(void);
+#else
+__attribute__((weak)) void (*ps_z80_game_drivers)(void) = NULL;
+#endif
+
 int ps_audio_z80_recomp(void)
 {
     if (s_mode < 0) {
         audio_chips_init();
         if (!s_driver && PS_GAME_DRIVER) s_driver = PS_GAME_DRIVER;
+        if (!s_ndrivers && ps_z80_game_drivers) ps_z80_game_drivers();
         const char *m = getenv("PS_Z80");
         s_mode = (s_driver && !(m && !strcmp(m, "gpgx"))) ? 1 : 0;
         const char *log = getenv("PS_FMLOG");

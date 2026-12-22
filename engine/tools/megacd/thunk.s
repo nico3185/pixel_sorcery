@@ -10,11 +10,11 @@ _start:
 	move.w	#0x2700, %sr
 	moveq	#-0x80 + GROUP, %d7
 	lea	stub(%pc), %a0
-	lea	0xFFFD20, %a1
+	lea	0xFD20.w, %a1                    | $FFFD20 (short: the thunk fits $200510-$2005FF)
 	move.w	#(stubend - stub) / 2 - 1, %d0
 1:	move.w	(%a0)+, (%a1)+
 	dbra	%d0, 1b
-	jmp	0xFFFD20
+	jmp	0xFD20.w
 	.even
 stub:	.incbin	"swap.bin"
 	.even

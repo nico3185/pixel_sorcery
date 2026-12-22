@@ -4,3 +4,4 @@
 void (*ps_z80_game_driver)(PsZ80 *) = 0;
 const unsigned char *ps_z80_game_image = 0;
 unsigned int ps_z80_game_image_len = 0;
+void (*ps_z80_game_drivers)(void) = 0;

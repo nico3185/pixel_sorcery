@@ -35,6 +35,7 @@ Usage: ./play.sh TITLE [--resume [SESSION.polls] MINUTE] [game options]
                        (S.meta settings - widescreen enemies, cheats, RAM codes - are
                        applied exactly as recorded; your own settings take over after)
   --resume M           same, latest session
+  --level NAME         start at a level (shp: NSI1..GA2; AR2 = the Knuckles fight)
   --list               list recorded sessions (script and app) with duration, logic
                        settings and errors
   --fullscreen         start fullscreen
@@ -73,6 +74,8 @@ if [[ ${1:-} == --release ]]; then
   [[ -n $release ]] || { print -u2 "no release of $title in $releases/$rel (engine/tools/release.sh makes one)"; exit 1; }
   r=$releases/$rel; print "release ${r:A:t}: $release"
 fi
+level=
+if [[ ${1:-} == --level ]]; then level=${2:-}; shift 2; fi
 resume=
 if [[ ${1:-} == --resume ]]; then
   if [[ $# -ge 3 && $2 == *.polls ]]; then sess=${2:A}; min=$3; shift 3
@@ -89,7 +92,7 @@ if [[ -z $rom ]]; then
 fi
 [[ -f $rom ]] || { print -u2 "ROM not found for $title (set ROM=path)"; exit 1; }
 if [[ -n $release ]]; then exe=$release            # a stored release: nothing to build
-elif [[ ! -f $game/recomp.json ]]; then             # a disc (SHCD): its own generator, then build
+elif [[ -x $game/tools/generate.sh || ! -f $game/recomp.json ]]; then   # its own generator (SHCD's disc, SHP), then build
   [[ -x $game/tools/generate.sh ]] && $game/tools/generate.sh $rom
   cmake -S $game -B $game/build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
   NINJA_STATUS="[%f/%t] " ninja -C $game/build | $here/engine/tools/progress.zsh "$(ps_name $title 2>/dev/null || print $title): building"
@@ -105,6 +108,11 @@ else
   cmake -S $game -B $game/build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
   NINJA_STATUS="[%f/%t] " ninja -C $game/build | $here/engine/tools/progress.zsh "$(ps_name $title 2>/dev/null || print $title): building"
 fi
+if [[ $title == shc-sms ]]; then           # the Master System platform has no renderer yet
+  print -u2 "SHC-SMS: built and checked against the reference (engine/tools/robust_other.sh shc-sms), but the"
+  print -u2 "Master System port has no player window yet - nothing to play."
+  exit 0
+fi
 cd $game
 # Every session is replayable: inputs per controller poll + full log (misses, bad returns).
 mkdir -p sessions; stamp=$(date +%Y%m%d-%H%M%S)
@@ -114,6 +122,24 @@ export PS_CRASH_REPORT=${PS_CRASH_REPORT:-sessions/$stamp.crash}
 exec 2> >(tee sessions/$stamp.log >&2)
 print "session: $game/sessions/$stamp.{polls,log,crash}"
 [[ -n $resume ]] && export PS_RESUME=$resume
+if [[ -n $level ]]; then                       # start at a level: the game's own start, the level number poked in
+  case $title in
+    shp)
+      # title: A, menu: A, A (polls 800/900/1000); the game-flow task's level byte $49A8 set at poll 904, before
+      # the level task is spawned from it (engine/tools/ngpc/ngp_teleport_cover.py)
+      typeset -A lv; lv=(NSI1 0 NSI2 1 SPL1 2 SPL2 3 CC1 4 CC2 5 AR1 6 AR2 7 SC1 8 SC2 9 AB1 10 AB2 11 GA1 12 GA2 13)
+      n=${lv[${level:u}]:-}
+      [[ -n $n ]] || { print -u2 "levels: ${(k)lv}  (AR2: Aquatic Relix 2, the Knuckles fight)"; exit 1; }
+      python3 -c "
+p=[0]*1100
+for a in (800,900,1000): p[a:a+6]=[0x10]*6
+open('sessions/$stamp.start','w').write(''.join('%02X\n'%v for v in p))"
+      export PS_RESUME=sessions/$stamp.start:1100 PS_POKE=904:49A8=$(printf %02X $n)
+      print "PS_POKE=$PS_POKE" > sessions/$stamp.env   # the session replays with this poke
+      print "starting at $level (level $n)" ;;
+    *) print -u2 "--level: only shp so far (the Mega Drive titles: their level select, games/<title>/level_select.json)"; exit 1 ;;
+  esac
+fi
 case $exe in
   *_native) print "build: ${exe:t} - native Mega CD (no emulator core; work in progress: special stages not drawn; --reference for the emulator-core build)" ;;
   *) [[ $title == shcd ]] && print "build: ${exe:t} - Mega CD on the emulator core (the reference build; without --reference: the native one)" ;;

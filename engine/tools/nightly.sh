@@ -1,7 +1,8 @@
 #!/bin/zsh
 # nightly.sh [--commit] [TITLE...] — the no-LLM robustness CI: every recording of every title (default:
 # all titles with a sidebyside.json) replayed against the original, compiled and mixed
-# (robust.sh: PS_INTERP=random:30, 2 seeds; entry points added on the way), titles in parallel
+# (robust.sh: PS_INTERP=random:30, 2 seeds; entry points added on the way; SHP and SHC-SMS, on other
+# consoles: robust_other.sh, their own self-checks), titles in parallel
 # through heavy.sh, then kpi.py (coverage KPIs, a row per title in docs/kpi/history.csv), then the players' shared
 # sessions with a recorded consent (share/sessions_fetch.py --replay --comment).
 # Reports: docs/kpi/nightly.md (one robust.sh table per title + the KPI table).
@@ -13,7 +14,10 @@ for a in "$@"; do [[ $a == --commit ]] && commit=1 || titles+=($a); done
 (( $#titles )) || titles=(${(f)"$(cd $root/games && for d in */; do [[ -f $d/sidebyside.json && -f $d/recomp.json ]] && print ${d%/}; done)"})
 out=$(mktemp -d); cd $root
 for t in $titles; do
-  ( ROBUST_REPORT=$out/$t.md $tools/heavy.sh $tools/robust.sh $t --mixed 30 --seeds 2 > $out/$t.log 2>&1 ) &
+  case $t in   # the titles on other consoles (kpi.py OTHER): their own self-checks, no mixed builds
+    shp|shc-sms) ( ROBUST_REPORT=$out/$t.md $tools/heavy.sh $tools/robust_other.sh $t > $out/$t.log 2>&1 ) & ;;
+    *) ( ROBUST_REPORT=$out/$t.md $tools/heavy.sh $tools/robust.sh $t --mixed 30 --seeds 2 > $out/$t.log 2>&1 ) & ;;
+  esac
 done
 wait
 report=$root/docs/kpi/nightly.md; mkdir -p ${report:h}

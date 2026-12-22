@@ -1,7 +1,7 @@
 | The compilation disc's load screen, set up by a zone image just before it switches: sh2_zone.s selects
-| program-RAM bank 2 (Sonic's art: the same in every image) and calls this at $034400 (virtual $0B4400, after the
-| art), then selects bank 1 again. The 16 roll frames spinner.py --pulse drew (4 turns at 16, 24, 32, 24 pixels)
-| follow at $034500; swap.s's SPIN loop turns the sprite while the disc loads, games/spinrest.s puts it away.
+| program-RAM bank 2 (Sonic's art: the same in every image) and calls this at $024400 (virtual $0A4400: bank 2's
+| first 64 KB, below the art, which keeps its cartridge offsets from $0B0000), then selects bank 1 again. The 16 roll
+| frames spinner.py --pulse drew (4 turns at 16, 24, 32, 24 pixels) follow at $024500; swap.s's SPIN loop turns the sprite while the disc loads, games/spinrest.s puts it away.
 	.text
 	.globl	_start
 | the load screen, set up while this image is still in reach (swap.s turns it): both planes blank - the next
@@ -21,7 +21,7 @@ _start:	lea	0xC00004, %a4
 2:	move.w	%d0, (%a5)
 	dbra	%d1, 2b
 	move.l	#0x60000002, (%a4)              | VRAM $A000 (the window plane's, unseen): the 16 frames
-	lea	0x034500, %a0
+	lea	0x024500, %a0
 	move.w	#0xFFF, %d1
 3:	move.w	(%a0)+, (%a5)
 	dbra	%d1, 3b

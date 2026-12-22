@@ -64,6 +64,28 @@ Genesis Plus GX - non-commercial licence (not MIT)
   OPN2 YM2612 core (LGPL-2.1-or-later). Full text:
   engine/LICENSES/Genesis-Plus-GX.txt.
 
+Beetle NeoPop (Mednafen's Neo Geo Pocket core, libretro port) - GPL-2.0-or-later
+  https://github.com/libretro/beetle-ngp-libretro
+  Git submodule (engine/ext/beetle-ngp), not copied into this repository.
+  NeoPop copyright (c) 2001-2002 neopop_uk; Mednafen modifications by the
+  Mednafen team; the Z80 core from Fuse (c) Philip Kendall and others; the
+  T6W28 APU from Blargg's Game_Music_Emu.
+  The Neo Geo Pocket Color reference (engine/ngpc: ngp_ref, the tracer, and
+  the oracle-backed runtime of the recompiled NGPC titles): its TLCS-900/H
+  interpreter, K2GE, timers, DMA, Z80, sound and HLE BIOS (no BIOS image is
+  used). Binaries that link it are GPL-2.0 works: their source is this
+  repository plus the submodule. Full text: engine/LICENSES/beetle-ngp.txt.
+
+mGBA (Game Boy Advance emulator core, 0.10.5) - MPL-2.0
+  https://github.com/mgba-emu/mgba
+  Git submodule (engine/ext/mgba), not copied into this repository.
+  Copyright (c) 2013-2025 Jeffrey Pfau and contributors.
+  The Game Boy Advance reference (engine/gba: gba_ref, the tracer): its
+  ARM7TDMI interpreter, PPU, APU, timers, DMA, IRQs and HLE BIOS (no BIOS
+  image is used). MPL-2.0 is copyleft per file: mGBA's files stay MPL-2.0 and
+  unmodified in the submodule; our own files that link it keep their licence.
+  Full text: engine/LICENSES/mgba.txt.
+
 SDL (Simple DirectMedia Layer) - zlib licence
   https://www.libsdl.org - window, input, audio. The macOS apps bundle the SDL2
   compatibility library (sdl2-compat) and SDL3, both zlib-licensed.

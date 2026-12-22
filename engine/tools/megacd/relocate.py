@@ -66,7 +66,14 @@ def main():
     if not regions:
         regions = [(0, n, off)]
 
+    # --keep LO-HI: a mapped range whose references keep their cartridge address (copied to its new place all the
+    # same): art a DMA queue moves itself (dmaqueue_map.s: SHK's art banks - relocated to the virtual $0A0000 a
+    # source there could not be told from SHK's own $0BA100 data, and Knuckles drew from the wrong one)
+    keep = [tuple(int(x, 16) for x in args[i + 1].split('-')) for i, a in enumerate(args) if a == '--keep']
+
     def reloc(v):                                 # new address of ROM address v, None if unmapped
+        if any(lo <= v < hi for lo, hi in keep):
+            return None
         for lo, hi, new in regions:
             if lo <= v < hi:
                 return new + (v - lo)
@@ -191,6 +198,12 @@ def main():
     BRANCH = re.compile(r'^(b[a-z]{2,3}|db[a-z]{1,2})(\.[bwsl])?$')
     cross = []                                    # relative references between differently moved ranges
     targets = set()                               # --targets-out: ROM addresses code operands name
+    # absolute .l operands of instructions that ran: an address the game used as one - the same operand in an
+    # instruction that never ran is that address too (SH1's NewPLC, lea $1D612.l at $15B6, never ran in a zone's
+    # captures: AddPLC reads the cue table at $1D612 + 2 x id, never $1D612 itself, so the evidence rule below left it
+    # at its cartridge address while AddPLC's identical lea was rewritten; a death or a teleport ran it on the disc:
+    # BIOS ROM read as cues, an address error, the game hung - 7 of SH1's teleport runs)
+    proven = {int(v, 16) for a, (mn, ops, size, raw) in insns.items() if a in executed for v in ABS_L.findall(ops)}
     for a, (mn, ops, size, raw) in sorted(insns.items()):
         code_bytes.update(range(a, a + size))
         if a in executed:
@@ -226,6 +239,13 @@ def main():
                                                   # relocated, the disc's underwater palette stayed empty)
             if executed and strict:               # small round constants are counts/sizes ($800 =
                 imms = [v for v in imms if v & 0xFF or v >= 0x10000 or mn.split('.')[0] in ('lea', 'pea', 'movea')]   # 2 KB block)
+            if executed and strict and mn == 'move.l' and re.search(r',\s*d[0-7]$', ops):
+                # a 16.16 fixed-point number into a data register: $0A0000 = 10.0, SHK's Mushroom Hill vine steps its
+                # angle by it ($3E92C; relocated, the vine bent and the player landed 6 pixels high), $10000 = 1.0 at
+                # $82244 (an instruction starts there by chance). A round $xx0000 is an address only as a stored
+                # callback, an offset table, or where a placed range starts (SHK's art base: move.l #$100000,d6, $12CE6)
+                imms = [v for v in imms if v & 0xFFFF or codeptr(mn, v, ops) or offset_table(rom.data, v, n)
+                        or any(lo == v for lo, _, _ in regions)]
             if executed and strict:               # an immediate is an address only with evidence:
                 rd = lambda x: readdata[x >> 3] >> (x & 7) & 1          # moved into an address
                 imms = [v for v in imms if mn.split('.')[0] == 'movea'  # register, an instruction
@@ -237,9 +257,11 @@ def main():
             imm_fixed += len(imms)
         if executed and strict and a not in executed:   # decoded but never run (maybe data
             rd2 = lambda x: readdata[x >> 3] >> (x & 7) & 1         # read as code - a sprite
-            vals = [v for v in vals if v >= n or v in executed or rd2(v)    # mapping's frames): its
+            vals = [v for v in vals if v >= n or rd2(v) or v in proven     # mapping's frames): its
                     or (mn.split('.')[0] in ('jsr', 'jmp', 'lea', 'pea') and v in an.instructions)   # (code targets count,
                     or codeptr(mn, v, ops)]                                    #  and stored callbacks)
+            # (not merely "an instruction starts there": SHK's HUD digits at $E28A decode as code, their $00011F00 is
+            # a run's instruction and was rewritten - the lives digit drew 2 rows wrong all along Mushroom Hill 1)
         if '--targets-out' in args:               # operands count only where the evidence agrees
             targets.update(v for v in vals if 0x200 <= v < n)
         for v in vals:
@@ -262,6 +284,10 @@ def main():
         ptrs |= {int(l, 16) for l in open(f) if l.strip()}
     data_fixed = 0
     DECIMAL = {10 ** k for k in range(3, 10)}
+    def colours(q):                               # a long of two Mega Drive colours ($0BGR, even nibbles), not 0
+        if q < 0 or q + 4 > n: return False
+        w1, w2 = int.from_bytes(rom.data[q:q + 2], 'big'), int.from_bytes(rom.data[q + 2:q + 4], 'big')
+        return not (w1 | w2) & 0xF111 and (w1 or w2)
     for p in sorted(ptrs):
         if p in code_bytes or data[p:p + 4] != rom.data[p:p + 4]:
             continue                              # an operand (done above) or a table entry
@@ -269,6 +295,15 @@ def main():
         if v in DECIMAL or (v < 0x10000 and v % 1000 == 0):
             continue                              # a decimal constant (SHK's powers of ten for its
                                                   #  digit display: 1000 read like a pointer)
+        w1, w2 = int.from_bytes(rom.data[p:p + 2], 'big'), int.from_bytes(rom.data[p + 2:p + 4], 'big')
+        if colours(p) and (rom.data[p] or (w1 and w2)) and (colours(p - 4) or colours(p + 4)):
+            continue                              # a palette, not a tagged pointer: two colours a long, in a row of
+                                                  #  them (SHK's title palette $5590, $0800 $0C00 - a "tag" $08 and
+                                                  #  $000C00 by the evidence; rewritten, two title colours changed.
+                                                  #  SH1, 2 and 3 had 17, 11 and 31 such: palette cycles;
+                                                  #  untagged when both colours are set: SHK's Mushroom Hill
+                                                  #  cycle $0A9478, $000A $0020 - an address $0A0020 rewritten,
+                                                  #  two colours wrong all through the act; SH1 18, SH2 14)
         if 0x200 <= (v & 0xFFFFFF) < n and reloc(v & 0xFFFFFF) is not None:   # a top-byte tag stays
             data[p:p + 4] = ((v & 0xFF000000) | reloc(v & 0xFFFFFF)).to_bytes(4, 'big')
             data_fixed += 1
@@ -280,6 +315,13 @@ def main():
                 if p in skip or data[p:p + 4] != rom.data[p:p + 4]:
                     continue
                 v = int.from_bytes(rom.data[p:p + 4], 'big')
+                # a long the runs read whose target they never read is data, not a table's address: SHK's Knuckles
+                # move tables ($19D28: 0003 0018) name an offset table by chance; rewritten, Knuckles ended a pixel
+                # off the cartridge's path. (Read alone is not enough: an object's mappings pointer is read too, and
+                # its table then is - skipping those garbled SHK's intro and hung it.)
+                rd = lambda x: readdata[x >> 3] >> (x & 7) & 1
+                if p not in ptrs and any(rd(x) for x in range(p, p + 4)) and v < n and not any(rd(x) for x in range(v, min(n, v + 16))):
+                    continue
                 if v < n and reloc(v) is not None and offset_table(rom.data, v, n):
                     data[p:p + 4] = reloc(v).to_bytes(4, 'big'); scanned += 1
     for i in range(1, 64):                        # vectors (not the initial SSP)

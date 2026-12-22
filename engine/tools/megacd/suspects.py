@@ -22,7 +22,7 @@ def main():
     rom = open(rom_p, 'rb').read(); img = open(img_p, 'rb').read(); n = len(rom)
     t = tempfile.mkdtemp(prefix='sus')
     subprocess.run([tr, '--headless', '--frames', str(sum(1 for _ in open(piece)) * 2 + 600), '--trace-out', '/dev/null', rom_p],
-                   env={**os.environ, 'PS_ROMUSE': t, 'PS_POLL_REPLAY': piece},
+                   env={**os.environ, 'PS_ROMUSE': t, 'PS_POLL_REPLAY': piece, **({'PS_ROMUSE_FROM': os.environ['FROM']} if os.environ.get('FROM') else {})},
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pr, px = bytearray(n // 8 + 1), bytearray(n // 8 + 1)
     for f in glob.glob(t + '/*.bin'):

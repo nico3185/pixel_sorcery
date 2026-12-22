@@ -53,6 +53,13 @@ static void draw_text(uint32_t *fb, int pitch, int h, int x, int y, const char *
     }
 }
 
+/* The menu's canvas height: the Mega Drive's 224 lines, or what the platform sets (ps_menu_set_canvas: the Neo Geo
+ * Pocket Color hands the menu its 160x152 picture at twice the size, 320x304, where the 5x7 text fits). The buffers
+ * below hold GEN_RENDER_MAX_WIDTH x GEN_RENDER_HEIGHT pixels: a canvas must not be larger. */
+static int s_mh = GEN_RENDER_HEIGHT;
+#define MH s_mh
+void ps_menu_set_canvas(int height) { s_mh = height; }
+
 /* ------------------------------------------------------------------ settings */
 static const char *k_aspects[] = { "4:3", "16:10", "16:9", "21:9", "32:9" };
 static struct {
@@ -166,6 +173,19 @@ void ps_menu_set_toggle_gate(const char *name, bool (*gate)(void)) {
     for (int i = 0; i < s_ntoggles; i++) if (!strcmp(s_toggles[i].name, name)) s_toggles[i].gate = gate;
 }
 
+/* A platform's own display choices (an upscaler, its factor, a renderer): a row in DISPLAY cycling through values,
+ * kept in settings.ini as key=index; changed() runs when it changes and once the settings are loaded. */
+typedef struct { const char *label, *key; const char *const *values; int n; int *v; void (*changed)(void); } Choice;
+static Choice s_choices[12];
+static int s_nchoices;
+static bool s_md_display = true;           /* ASPECT RATIO, WIDESCREEN ENEMIES, WATER: the Mega Drive's */
+void ps_menu_add_choice(const char *label, const char *key, const char *const *values, int n, int *v, void (*changed)(void)) {
+    if (s_nchoices < (int)(sizeof s_choices / sizeof s_choices[0]))
+        s_choices[s_nchoices++] = (Choice){ label, key, values, n, v, changed };
+}
+void ps_menu_set_md_display(bool on) { s_md_display = on; }
+enum { IT_CHOICE = 1000 };                 /* item ids of the choices: IT_CHOICE + k */
+
 static void ini_path(char *out, size_t n) {
     const char *home = getenv("HOME");
     snprintf(out, n, "%s/Library/Application Support/PixelSorcery/%s/settings.ini", home ? home : ".", s_title);
@@ -178,7 +198,8 @@ static void apply(void) {
     platform_set_frame_delay(S.low_latency);
     platform_set_volume(S.volume);
     platform_set_fullscreen(S.fullscreen);
-    { void ps_render_set_water(int mode); ps_render_set_water(S.water); }   /* the WATER row switches it live */
+    if (s_md_display) { void ps_render_set_water(int mode); ps_render_set_water(S.water); }   /* the WATER row switches it live */
+    for (int i = 0; i < s_nchoices; i++) if (s_choices[i].changed) s_choices[i].changed();
 }
 
 static void save(void) {
@@ -188,6 +209,7 @@ static void save(void) {
     FILE *f = fopen(path, "w"); if (!f) return;
     fprintf(f, "aspect=%d\nwide_objects=%d\nlow_latency=%d\nvolume=%d\nfullscreen=%d\ncheats=%u\ntoggles=%u\nwater=%d\n",
             S.aspect, S.wide_objects, S.low_latency, S.volume, S.fullscreen, S.cheats, S.toggles, S.water);
+    for (int i = 0; i < s_nchoices; i++) fprintf(f, "%s=%d\n", s_choices[i].key, *s_choices[i].v);
     fclose(f);
 }
 
@@ -284,6 +306,8 @@ void ps_menu_load(void) {
             else if (!strcmp(k, "cheats")) S.cheats = (uint32_t)v;
             else if (!strcmp(k, "toggles")) S.toggles = (uint32_t)v;
             else if (!strcmp(k, "water")) S.water = (int)v;
+            else for (int i = 0; i < s_nchoices; i++)
+                if (!strcmp(k, s_choices[i].key) && v >= 0 && v < s_choices[i].n) *s_choices[i].v = (int)v;
         }
         fclose(f);
     }
@@ -333,8 +357,8 @@ void ps_menu_rewind(int steps) {
         void ps_poll_flush(void), ps_poll_record_close(void), ps_poll_record_reopen(void);
         ps_poll_flush(); ps_poll_record_close();
 #ifndef _WIN32
-        if (truncate(rec, (off_t)poll * 10) != 0)           /* "XXXX XXXX\n" per poll (ps_poll.c) */
-#endif
+        if (platform_screen_custom() || truncate(rec, (off_t)poll * 10) != 0)   /* "XXXX XXXX\n" per poll (ps_poll.c); */
+#endif                                                      /* another platform's lines: copied */
         {   char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.rewind", rec);
             copy_lines(rec, tmp, poll); copy_lines(tmp, rec, -1); remove(tmp); }
         ps_poll_record_reopen();
@@ -369,6 +393,9 @@ static long slot_polls(int k) {
 }
 
 static void item_text(int i, char *out, size_t n) {
+    if (i >= IT_CHOICE) { const Choice *c = &s_choices[i - IT_CHOICE];
+        char l[24]; snprintf(l, sizeof l, "%s", c->label);
+        snprintf(out, n, "%-19s < %s >", l, c->values[*c->v]); return; }
     if (i == IT_ASPECT) snprintf(out, n, "ASPECT RATIO        < %s >", k_aspects[S.aspect]);
     else if (i == IT_OBJ) snprintf(out, n, "WIDESCREEN ENEMIES  %s", S.wide_objects ? "ON" : "OFF");
     else if (i == IT_LAT) snprintf(out, n, "LOW LATENCY         %s", S.low_latency ? "ON" : "OFF");
@@ -412,6 +439,8 @@ static void item_text(int i, char *out, size_t n) {
 }
 
 static void change(int i, int dir) {
+    if (i >= IT_CHOICE) { const Choice *c = &s_choices[i - IT_CHOICE];
+        *c->v = (*c->v + dir + c->n) % c->n; if (c->changed) c->changed(); return; }
     if (level_select_ready() && i == item_count() - 7 && s_nstages) { s_stage_sel = (s_stage_sel + dir + s_nstages) % s_nstages; return; }
     if (i == item_count() - 6 || (level_select_ready() && i == item_count() - 7)) return;
     if (i == item_count() - 5 || i == item_count() - 4) { s_slot = (s_slot - 1 + dir + 4) % 4 + 1; s_note[0] = 0; return; }
@@ -671,22 +700,22 @@ static void pad_setup(uint8_t *frame, int width, uint32_t *buf) {
             else if (ok) { capture = true; released = false; }
         }
         const uint32_t *src = (const uint32_t *)frame;
-        for (int i = 0; i < width * GEN_RENDER_HEIGHT; i++) buf[i] = (src[i] >> 2) & 0x3F3F3F;
+        for (int i = 0; i < width * MH; i++) buf[i] = (src[i] >> 2) & 0x3F3F3F;
         int x0 = width / 2 - 110, y0 = 34;
-        draw_text(buf, width, GEN_RENDER_HEIGHT, x0, y0 - 22, "CONTROLLER", 0xFFE070);
-        draw_text(buf, width, GEN_RENDER_HEIGHT, x0, y0 - 11, pn, 0x9090A0);
+        draw_text(buf, width, MH, x0, y0 - 22, "CONTROLLER", 0xFFE070);
+        draw_text(buf, width, MH, x0, y0 - 11, pn, 0x9090A0);
         for (int r = 0; r <= DONE; r++) {
             char t[64], b[32];
             if (r < NROW) { input_raw_name(m[rows[r].slot] >= 0 ? m[rows[r].slot] : 1000 + rows[r].slot, b, sizeof b);
                             snprintf(t, sizeof t, "%-9s %s", rows[r].name, capture && r == sel ? "PRESS A BUTTON..." : b); }
             else snprintf(t, sizeof t, "%s", r == RESET ? "RESET TO DEFAULTS" : "DONE");
             int y = y0 + 6 + r * 13 + (r >= NROW ? 6 : 0);
-            draw_text(buf, width, GEN_RENDER_HEIGHT, x0, y, t, r == sel ? (capture ? 0xFFE070 : 0xFFFFFF) : 0x9090A0);
-            if (r == sel) draw_text(buf, width, GEN_RENDER_HEIGHT, x0 - 10, y, ">", 0xFFE070);
+            draw_text(buf, width, MH, x0, y, t, r == sel ? (capture ? 0xFFE070 : 0xFFFFFF) : 0x9090A0);
+            if (r == sel) draw_text(buf, width, MH, x0 - 10, y, ">", 0xFFE070);
         }
-        draw_text(buf, width, GEN_RENDER_HEIGHT, x0, GEN_RENDER_HEIGHT - 14,
+        draw_text(buf, width, MH, x0, MH - 14,
                   capture ? "PRESS THE NEW BUTTON   ESC: KEEP" : "A/RETURN: CHANGE   B/ESC: BACK", 0x707080);
-        platform_show_frame(buf, width);
+        platform_show_frame_wh(buf, width, MH);
         SDL_Delay(16);
     }
     while (input_raw_pressed() >= 0) { SDL_PumpEvents(); SDL_Delay(10); }
@@ -699,7 +728,7 @@ static void pad_setup(uint8_t *frame, int width, uint32_t *buf) {
 static bool s_rw_open;
 void ps_menu_rewind_request(void) { s_rw_open = true; }
 static void fill(uint32_t *fb, int pitch, int x, int y, int w, int h, uint32_t c) {
-    for (int j = y; j < y + h; j++) if (j >= 0 && j < GEN_RENDER_HEIGHT)
+    for (int j = y; j < y + h; j++) if (j >= 0 && j < MH)
         for (int i = x; i < x + w; i++) if (i >= 0 && i < pitch) fb[j * pitch + i] = c;
 }
 static void draw_rewind(uint32_t *buf, const uint8_t *frame, int width, int sel, int n) {
@@ -708,18 +737,18 @@ static void draw_rewind(uint32_t *buf, const uint8_t *frame, int width, int sel,
     int tw = 0, th = 0; long age = 0;
     const uint32_t *t = sel ? ps_state_rewind_thumb(sel, &tw, &th, &age) : NULL;
     if (t) {
-        for (int y = 0; y < GEN_RENDER_HEIGHT; y++)            /* the picture kept the frame's width */
-            for (int x = 0; x < width; x++) buf[y * width + x] = t[(y * th / GEN_RENDER_HEIGHT) * tw + x * tw / width];
-    } else memcpy(buf, frame, (size_t)width * GEN_RENDER_HEIGHT * 4);
+        for (int y = 0; y < MH; y++)            /* the picture kept the frame's width */
+            for (int x = 0; x < width; x++) buf[y * width + x] = t[(y * th / MH) * tw + x * tw / width];
+    } else memcpy(buf, frame, (size_t)width * MH * 4);
     /* top band: title and age */
     for (int i = 0; i < width * 14; i++) buf[i] = (buf[i] >> 2) & 0x3F3F3F;
-    draw_text(buf, width, GEN_RENDER_HEIGHT, 6, 4, "<< REWIND", 0xFFE070);
+    draw_text(buf, width, MH, 6, 4, "<< REWIND", 0xFFE070);
     char lab[24];
     if (sel) snprintf(lab, sizeof lab, "-%ld S", (age + 30) / 60); else snprintf(lab, sizeof lab, "NOW");
-    draw_text(buf, width, GEN_RENDER_HEIGHT, width - 6 - (int)strlen(lab) * 6, 4, lab, 0xFFFFFF);
+    draw_text(buf, width, MH, width - 6 - (int)strlen(lab) * 6, 4, lab, 0xFFFFFF);
     /* bottom band: filmstrip, bar, keys */
-    int by = GEN_RENDER_HEIGHT - 66;
-    for (int i = by * width; i < width * GEN_RENDER_HEIGHT; i++) buf[i] = (buf[i] >> 2) & 0x3F3F3F;
+    int by = MH - 66;
+    for (int i = by * width; i < width * MH; i++) buf[i] = (buf[i] >> 2) & 0x3F3F3F;
     const int mw = 48, mh = 34, gap = 6;
     int ps_state_rewind_every(void); int st = 60 / ps_state_rewind_every(); if (st < 1) st = 1;
     for (int s = -2; s <= 2; s++) {
@@ -730,14 +759,14 @@ static void draw_rewind(uint32_t *buf, const uint8_t *frame, int width, int sel,
         for (int j = 0; j < mh; j++)
             for (int i = 0; i < mw; i++) {
                 uint32_t c = m ? m[(j * h2 / mh) * w2 + i * w2 / mw]
-                               : ((const uint32_t *)frame)[(j * GEN_RENDER_HEIGHT / mh) * width + i * width / mw];
+                               : ((const uint32_t *)frame)[(j * MH / mh) * width + i * width / mw];
                 buf[(y + j) * width + x + i] = s == 0 ? c : (c >> 1) & 0x7F7F7F;
             }
     }
     int bx = 20, bw = width - 40, bar = by + mh + 12;  /* the 30 s window, the present at the right */
     fill(buf, width, bx, bar, bw, 2, 0x505060);
     fill(buf, width, bx + bw - 1 - sel * (bw - 1) / (n > 0 ? n : 1) - 1, bar - 3, 3, 8, 0xFFE070);
-    draw_text(buf, width, GEN_RENDER_HEIGHT, bx, bar + 8, "HOLD REWIND / FORWARD   A: PLAY FROM HERE   B: BACK", 0x9090A0);
+    draw_text(buf, width, MH, bx, bar + 8, "HOLD REWIND / FORWARD   A: PLAY FROM HERE   B: BACK", 0x9090A0);
 }
 static void rewind_ui(const uint8_t *frame, int width) {
     int ps_state_rewind_count(void);
@@ -773,7 +802,7 @@ static void rewind_ui(const uint8_t *frame, int width) {
             save(); ps_menu_rewind(sel); break;
         }
         draw_rewind(buf, frame, width, sel, n);
-        platform_show_frame(buf, width);
+        platform_show_frame_wh(buf, width, MH);
         SDL_Delay(16);
     }
     while (input_raw_pressed() >= 0) { SDL_PumpEvents(); SDL_Delay(10); }   /* nothing leaks into the game */
@@ -793,9 +822,9 @@ void ps_menu_run(uint8_t *frame, int width) {
             for (int f = 0; f < 150; f++) {               /* no pad: say so for a few seconds */
                 SDL_Event ev; while (SDL_PollEvent(&ev)) if (ev.type == SDL_QUIT) exit(0);
                 memset(pb, 0, sizeof pb);
-                draw_text(pb, width, GEN_RENDER_HEIGHT, width / 2 - 66, 100, "NO GAMEPAD CONNECTED", 0xFFE070);
-                draw_text(pb, width, GEN_RENDER_HEIGHT, width / 2 - 90, 116, "CONNECT ONE, THEN TRY AGAIN", 0x9090A0);
-                platform_show_frame(pb, width); SDL_Delay(16);
+                draw_text(pb, width, MH, width / 2 - 66, 100, "NO GAMEPAD CONNECTED", 0xFFE070);
+                draw_text(pb, width, MH, width / 2 - 90, 116, "CONNECT ONE, THEN TRY AGAIN", 0x9090A0);
+                platform_show_frame_wh(pb, width, MH); SDL_Delay(16);
             }
             exit(0);
         }
@@ -808,7 +837,7 @@ void ps_menu_run(uint8_t *frame, int width) {
         int ps_state_rewind_count(void);
         if (at >= 0 && ps_frames >= at && ps_state_rewind_count() >= 3) {
             static uint32_t sb[GEN_RENDER_MAX_WIDTH * GEN_RENDER_HEIGHT]; void ps_png_write(const char *, const uint8_t *, int, int);
-            draw_rewind(sb, frame, width, 3, ps_state_rewind_count()); ps_png_write(path, (const uint8_t *)sb, width, GEN_RENDER_HEIGHT); at = -1;
+            draw_rewind(sb, frame, width, 3, ps_state_rewind_count()); ps_png_write(path, (const uint8_t *)sb, width, MH); at = -1;
         }
     }
     if (!s_open) return;
@@ -818,6 +847,7 @@ void ps_menu_run(uint8_t *frame, int width) {
     enum { P_DISPLAY = -10, P_SOUND = -11, P_CHEATS = -12, A_REWIND = -13 };
     static const char *k_title[4] = { "SETTINGS", "SETTINGS > DISPLAY", "SETTINGS > SOUND & CONTROLS", "SETTINGS > CHEATS" };
     int n = item_count(), page = 0, sel = 0, list[64], cnt = 0;
+    { const char *pg = getenv("PS_MENU_PAGE"); if (pg && *pg >= '0' && *pg <= '3') page = *pg - '0'; }   /* tests: open on a page */
     bool prev[8] = { true, true, true, true, true, true, true, true };
     while (s_open) {
         n = item_count(); cnt = 0;
@@ -829,7 +859,9 @@ void ps_menu_run(uint8_t *frame, int width) {
             list[cnt++] = n - 2; list[cnt++] = n - 1;
         } else if (page == 1) {
             static const int d[] = { IT_ASPECT, IT_OBJ, IT_FULL, IT_REND, IT_WATER, IT_LAT };
-            for (size_t q = 0; q < sizeof d / sizeof d[0]; q++) list[cnt++] = d[q];
+            for (size_t q = 0; q < sizeof d / sizeof d[0]; q++)
+                if (s_md_display || (d[q] != IT_ASPECT && d[q] != IT_OBJ && d[q] != IT_WATER)) list[cnt++] = d[q];
+            for (int q = 0; q < s_nchoices; q++) list[cnt++] = IT_CHOICE + q;
         } else if (page == 2) { list[cnt++] = IT_VOL; list[cnt++] = n - 6; }
         else for (int q = 0; q < ps_cheat_count + s_ntoggles && cnt < 64; q++) list[cnt++] = IT_FIXED + q;
         if (sel >= cnt) sel = cnt - 1;
@@ -876,10 +908,10 @@ void ps_menu_run(uint8_t *frame, int width) {
 
         /* dimmed frame + the page */
         const uint32_t *src = (const uint32_t *)frame;
-        for (int i = 0; i < width * GEN_RENDER_HEIGHT; i++) buf[i] = (src[i] >> 2) & 0x3F3F3F;
+        for (int i = 0; i < width * MH; i++) buf[i] = (src[i] >> 2) & 0x3F3F3F;
         int x0 = width / 2 - 100, y0 = 40;
-        draw_text(buf, width, GEN_RENDER_HEIGHT, x0, y0 - 16, k_title[page], 0xFFE070);
-        int rows = (GEN_RENDER_HEIGHT - 20 - y0) / 12, first = 0;
+        draw_text(buf, width, MH, x0, y0 - 16, k_title[page], 0xFFE070);
+        int rows = (MH - 20 - y0) / 12, first = 0;
         if (cnt > rows) { first = sel - rows / 2; if (first < 0) first = 0; if (first > cnt - rows) first = cnt - rows; }
         for (int r = 0; r < rows && first + r < cnt; r++) {
             int q = first + r, it = list[q];
@@ -890,26 +922,26 @@ void ps_menu_run(uint8_t *frame, int width) {
             else if (it == A_REWIND) snprintf(t, sizeof t, "REWIND");
             else item_text(it, t, sizeof t);
             int y = y0 + r * 12 + (page == 0 && (it == P_DISPLAY || it == n - 2) ? 4 : 0);   /* gaps before the sections and RESET */
-            draw_text(buf, width, GEN_RENDER_HEIGHT, x0, y, t, q == sel ? 0xFFFFFF : 0x9090A0);
-            if (q == sel) draw_text(buf, width, GEN_RENDER_HEIGHT, x0 - 10, y, ">", 0xFFE070);
+            draw_text(buf, width, MH, x0, y, t, q == sel ? 0xFFFFFF : 0x9090A0);
+            if (q == sel) draw_text(buf, width, MH, x0 - 10, y, ">", 0xFFE070);
         }
-        if (first > 0) draw_text(buf, width, GEN_RENDER_HEIGHT, x0 + 190, y0, "^", 0xFFE070);
-        if (first + rows < cnt) draw_text(buf, width, GEN_RENDER_HEIGHT, x0 + 190, y0 + (rows - 1) * 12, "v", 0xFFE070);
+        if (first > 0) draw_text(buf, width, MH, x0 + 190, y0, "^", 0xFFE070);
+        if (first + rows < cnt) draw_text(buf, width, MH, x0 + 190, y0 + (rows - 1) * 12, "v", 0xFFE070);
         if (page == 0 && (list[sel] == n - 5 || list[sel] == n - 4)) {   /* SAVE / LOAD: the slot's picture */
             int k = s_slot;
             if (!s_thumb_ok[k]) {
                 char tp[1100]; slot_path(k, "thumb", tp, sizeof tp);
                 FILE *f = fopen(tp, "rb"); s_thumb_ok[k] = f && fread(s_thumb[k], sizeof s_thumb[k], 1, f) == 1 ? 2 : 1; if (f) fclose(f);
             }
-            int tx = width - TH_W / 2 - 12, ty = GEN_RENDER_HEIGHT - TH_H / 2 - 24;
+            int tx = width - TH_W / 2 - 12, ty = MH - TH_H / 2 - 24;
             for (int y = -1; y <= TH_H / 2; y++) for (int x = -1; x <= TH_W / 2; x++) buf[(ty + y) * width + tx + x] = 0x606070;
             for (int y = 0; y < TH_H / 2; y++) for (int x = 0; x < TH_W / 2; x++)
                 buf[(ty + y) * width + tx + x] = s_thumb_ok[k] == 2 ? s_thumb[k][(y * 2) * TH_W + x * 2] : 0x101018;
-            if (s_thumb_ok[k] != 2) draw_text(buf, width, GEN_RENDER_HEIGHT, tx + 22, ty + 22, "EMPTY", 0x707080);
+            if (s_thumb_ok[k] != 2) draw_text(buf, width, MH, tx + 22, ty + 22, "EMPTY", 0x707080);
         }
-        draw_text(buf, width, GEN_RENDER_HEIGHT, x0, GEN_RENDER_HEIGHT - 14,
+        draw_text(buf, width, MH, x0, MH - 14,
                   page ? "A: SELECT  </>: CHANGE  B/ESC: BACK" : "A: SELECT  </>: CHANGE  START: RESUME", 0x707080);
-        platform_show_frame(buf, width);
+        platform_show_frame_wh(buf, width, MH);
         SDL_Delay(16);
     }
     save();
@@ -934,13 +966,13 @@ void ps_menu_demo_overlay(uint8_t *frame, int width, long f) {
             if (k_script[i].act) change(sel, k_script[i].act);
         }
     uint32_t *fb = (uint32_t *)frame;
-    for (int i = 0; i < width * GEN_RENDER_HEIGHT; i++) fb[i] = (fb[i] >> 2) & 0x3F3F3F;
+    for (int i = 0; i < width * MH; i++) fb[i] = (fb[i] >> 2) & 0x3F3F3F;
     int n = item_count(), x0 = width / 2 - 100, y0 = 40;
-    draw_text(fb, width, GEN_RENDER_HEIGHT, x0, y0 - 16, "PIXELSORCERY - SETTINGS (F1)", 0xFFE070);
+    draw_text(fb, width, MH, x0, y0 - 16, "PIXELSORCERY - SETTINGS (F1)", 0xFFE070);
     for (int i = 0; i < n; i++) {
         char t[64]; item_text(i, t, sizeof t);
-        draw_text(fb, width, GEN_RENDER_HEIGHT, x0, y0 + i * 11, t, i == sel ? 0xFFFFFF : 0x9090A0);
-        if (i == sel) draw_text(fb, width, GEN_RENDER_HEIGHT, x0 - 10, y0 + i * 11, ">", 0xFFE070);
+        draw_text(fb, width, MH, x0, y0 + i * 11, t, i == sel ? 0xFFFFFF : 0x9090A0);
+        if (i == sel) draw_text(fb, width, MH, x0 - 10, y0 + i * 11, ">", 0xFFE070);
     }
 }
 
@@ -957,15 +989,18 @@ static void draw_notice(uint8_t *frame, int width) {
     uint32_t *fb = (uint32_t *)frame; int x = 8, y = 8, w = 6 * (int)strlen(s_notice) + 8;
     for (int yy = y - 3; yy < y + 10; yy++)
         for (int xx = x - 4; xx < x - 4 + w; xx++) fb[yy * width + xx] = (fb[yy * width + xx] >> 2) & 0x3F3F3F;
-    draw_text(fb, width, GEN_RENDER_HEIGHT, x, y, s_notice, s_notice_left > 20 ? 0xFFE070 : 0x9C8A46);
+    draw_text(fb, width, MH, x, y, s_notice, s_notice_left > 20 ? 0xFFE070 : 0x9C8A46);
 }
+static const char *s_pause_text = "C: SETTINGS";
+/* the button the platform's pad shows for C (the Neo Geo Pocket Color: its B) */
+void ps_menu_set_pause_text(const char *t) { s_pause_text = t; }
 void ps_menu_pause_hint(uint8_t *frame, int width) {
     draw_notice(frame, width);
     if (!ps_menu_paused()) return;
-    const char *t = "C: SETTINGS";
-    int x = width - 6 * (int)strlen(t) - 8, y = GEN_RENDER_HEIGHT - 12;
+    const char *t = s_pause_text;
+    int x = width - 6 * (int)strlen(t) - 8, y = MH - 12;
     uint32_t *fb = (uint32_t *)frame;
     for (int yy = y - 2; yy < y + 9; yy++)
         for (int xx = x - 3; xx < width - 5; xx++) fb[yy * width + xx] = (fb[yy * width + xx] >> 1) & 0x7F7F7F;
-    draw_text(fb, width, GEN_RENDER_HEIGHT, x, y, t, 0xFFE070);
+    draw_text(fb, width, MH, x, y, t, 0xFFE070);
 }

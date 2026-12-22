@@ -21,7 +21,7 @@ CACHE = Path(os.environ.get('PS_BUILD_CACHE', ROOT / 'build' / 'cache'))
 def _hash_path(h, p):
     p = Path(p)
     if p.is_dir():
-        for f in sorted(x for x in p.rglob('*') if x.is_file()):
+        for f in sorted(x for x in p.rglob('*') if x.is_file() and '__pycache__' not in x.parts and x.suffix != '.pyc'):
             h.update(str(f.relative_to(p)).encode() + b'\0')
             h.update(f.read_bytes())
     elif p.exists():

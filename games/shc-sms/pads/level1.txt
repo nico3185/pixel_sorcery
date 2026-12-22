@@ -1,0 +1,9 @@
+# SHC-SMS (Master System): boot, intro, title, player select, into Turquoise Hill act 1 and along it.
+# frames 3255
+1250:00            # Sega logo, intro, title
+5:10 245:00        # button 1: past the title to the player select
+5:20 45:00 5:20    # button 2 confirms (Sonic)
+300:00             # the act's title card
+400:08             # run right
+8:28 60:08 8:28 60:08 8:28 120:08     # jumps on the way
+20:00 200:08 8:28 200:08 8:28 300:08

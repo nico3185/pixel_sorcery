@@ -43,8 +43,8 @@ seqend:
 
 	.equ	QBASE, 0xDC00
 	.equ	QEND, 0xDCFC
-	.equ	ART2LO, 0x050000                | Sonic's art
-	.equ	ART2HI, 0x064320
-	.equ	ART3LO, 0x064320                | Tails'
-	.equ	ART3HI, 0x06FBE0
+	.equ	ART2LO, 0x040000                | the art in banks 2 and 3 at its cartridge offsets (Sonic's $50000-$64320,
+	.equ	ART2HI, 0x060000                |  Tails' to $6FBE0, the splash and dust at $71FFC and $7AF80): whole 128 KB
+	.equ	ART3LO, 0x060000                |  blocks, the fast path (its general path cost 8 lines of VBlank in
+	.equ	ART3HI, 0x080000                |  Metropolis 2: a frame lost, the rings bounced apart)
 	.include "dmaqueue_map.s"

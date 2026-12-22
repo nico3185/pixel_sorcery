@@ -38,6 +38,7 @@ print('const unsigned char ps_z80_game_image_data[%d] = {%s};' % (end, ','.join(
 print('const unsigned char *ps_z80_game_image = ps_z80_game_image_data;')
 print('unsigned int ps_z80_game_image_len = %d;' % end)
 PY
+  $py $eng/tools/z80recomp/extra_drivers.py $rom audio/driver.json src/recomp/z80_driver.c   # a cartridge's other drivers
 fi
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null && if [[ -n ${PS_BUILD_PROGRESS:-} ]]; then
   ninja -C build ${PS_JOBS:+-j $PS_JOBS}             # build UI: ninja's [done/total] lines on stdout
