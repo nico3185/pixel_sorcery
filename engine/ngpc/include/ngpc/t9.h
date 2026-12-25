@@ -40,6 +40,84 @@ uint32_t dmaLoadL(uint8_t cr);
 void dmaStoreB(uint8_t cr, uint8_t v);
 void dmaStoreW(uint8_t cr, uint16_t v);
 void dmaStoreL(uint8_t cr, uint32_t v);
+#ifdef T9_INLINE_MEM
+/* the 68000 build: work RAM ($4000-$6FFB) read and written in place, in the generated code itself (no call; a
+ * constant address folds to one access) - the rest through the hardware's functions, as before */
+extern uint8_t CPUExRAM[];
+#ifdef T9_INLINE_CART
+/* the cartridge ($200000 on) at its own address (the SSF2 mapper's banks 4-7: hw.c's cart_window) */
+extern uint32_t hw_cart_len;
+#define T9_CART(o, n) ((o) <= hw_cart_len - (n))
+static inline __attribute__((always_inline)) const volatile uint8_t *t9_cart(uint32_t o)
+{
+    return (const volatile uint8_t *)0x200000 + o;
+}
+#else
+#define T9_CART(o, n) 0
+#define t9_cart(o) ((const volatile uint8_t *)0)
+#endif
+/* the Pocket's work RAM ($4000-$6FFB here): T9_PRAM (the Genesis build, linkgen.ld) - at $FFC000, a Pocket address a
+ * the 68000's a - $8000: a constant one a 16-bit absolute address, a computed one -32768(An); no mask, no base added
+ * (an address with its top byte set goes the slow way, which masks it). Its bytes swapped in pairs (the Pocket's a at
+ * a ^ 1, hw.c the same): a little-endian word at an even address is the 68000's own word, a long its long with its
+ * halves swapped */
+#ifdef T9_PRAM
+#define T9_RIN(a) ((uint32_t)(a) - 0x4000u < 0x2FFCu)
+#define T9_RP(a) ((uint8_t *)((uint32_t)(a) - 0x8000u))
+#ifndef T9_SW
+#define T9_SW 1
+#endif
+#define T9_RB(a) (*T9_RP((uint32_t)(a) ^ T9_SW))
+static inline __attribute__((always_inline)) uint16_t t9_rw(uint32_t a)
+{ if (T9_SW && !(a & 1)) return *(const uint16_t *)T9_RP(a); return (uint16_t)(T9_RB(a) | T9_RB(a + 1) << 8); }
+static inline __attribute__((always_inline)) uint32_t t9_rl(uint32_t a)
+{ if (T9_SW && !(a & 1)) { uint32_t v = *(const uint32_t *)T9_RP(a); return v << 16 | v >> 16; } return t9_rw(a) | (uint32_t)t9_rw(a + 2) << 16; }
+static inline __attribute__((always_inline)) void t9_ww(uint32_t a, uint16_t v)
+{ if (T9_SW && !(a & 1)) *(uint16_t *)T9_RP(a) = v; else { T9_RB(a) = (uint8_t)v; T9_RB(a + 1) = (uint8_t)(v >> 8); } }
+static inline __attribute__((always_inline)) void t9_wl(uint32_t a, uint32_t v)
+{ if (T9_SW && !(a & 1)) *(uint32_t *)T9_RP(a) = v << 16 | v >> 16; else { t9_ww(a, (uint16_t)v); t9_ww(a + 2, (uint16_t)(v >> 16)); } }
+#else
+#define T9_RIN(a) (((uint32_t)(a) & 0xFFFFFF) - 0x4000u < 0x2FFCu)
+#define T9_RP(a) (CPUExRAM + (((uint32_t)(a) & 0xFFFFFF) - 0x4000u))
+#define T9_RB(a) (*T9_RP(a))
+static inline __attribute__((always_inline)) uint16_t t9_rw(uint32_t a) { const uint8_t *p_ = T9_RP(a); return (uint16_t)(p_[0] | p_[1] << 8); }
+static inline __attribute__((always_inline)) uint32_t t9_rl(uint32_t a)
+{ const uint8_t *p_ = T9_RP(a); return (uint32_t)p_[0] | (uint32_t)p_[1] << 8 | (uint32_t)p_[2] << 16 | (uint32_t)p_[3] << 24; }
+static inline __attribute__((always_inline)) void t9_ww(uint32_t a, uint16_t v) { uint8_t *p_ = T9_RP(a); p_[0] = (uint8_t)v; p_[1] = (uint8_t)(v >> 8); }
+static inline __attribute__((always_inline)) void t9_wl(uint32_t a, uint32_t v)
+{ uint8_t *p_ = T9_RP(a); p_[0] = (uint8_t)v; p_[1] = (uint8_t)(v >> 8); p_[2] = (uint8_t)(v >> 16); p_[3] = (uint8_t)(v >> 24); }
+#endif
+static inline __attribute__((always_inline)) uint8_t t9_lB(uint32_t a)
+{
+    if (T9_RIN(a)) return T9_RB(a);
+    uint32_t o = (a & 0xFFFFFF) - 0x200000;
+    if (T9_CART(o, 1)) return *t9_cart(o);
+    return loadB(a);
+}
+static inline __attribute__((always_inline)) uint16_t t9_lW(uint32_t a)
+{
+    if (T9_RIN(a)) return t9_rw(a);
+    uint32_t o = (a & 0xFFFFFF) - 0x200000;
+    if (T9_CART(o, 2)) { const volatile uint8_t *p_ = t9_cart(o); return (uint16_t)(p_[0] | p_[1] << 8); }
+    return loadW(a);
+}
+static inline __attribute__((always_inline)) uint32_t t9_lL(uint32_t a)
+{
+    if (T9_RIN(a)) return t9_rl(a);
+    uint32_t o = (a & 0xFFFFFF) - 0x200000;
+    if (T9_CART(o, 4)) { const volatile uint8_t *p_ = t9_cart(o); return (uint32_t)p_[0] | (uint32_t)p_[1] << 8 | (uint32_t)p_[2] << 16 | (uint32_t)p_[3] << 24; }
+    return loadL(a);
+}
+static inline __attribute__((always_inline)) void t9_sB(uint32_t a, uint8_t v) { if (T9_RIN(a)) T9_RB(a) = v; else storeB(a, v); }
+static inline __attribute__((always_inline)) void t9_sW(uint32_t a, uint16_t v) { if (T9_RIN(a)) t9_ww(a, v); else storeW(a, v); }
+static inline __attribute__((always_inline)) void t9_sL(uint32_t a, uint32_t v) { if (T9_RIN(a)) t9_wl(a, v); else storeL(a, v); }
+#define loadB t9_lB
+#define loadW t9_lW
+#define loadL t9_lL
+#define storeB t9_sB
+#define storeW t9_sW
+#define storeL t9_sL
+#endif
 
 /* ---- registers ---------------------------------------------------------------------------------------- */
 #define T9_XSP gpr[3]

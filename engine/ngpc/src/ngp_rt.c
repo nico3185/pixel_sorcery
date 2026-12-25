@@ -51,6 +51,10 @@ extern const struct t9_ram_func t9_ram_funcs[];   /* functions compiled from cod
 /* recomp.json's WIDESCREEN ENEMIES hooks ask the view (ngp_view.c) how far past the screen objects stay alive; a build
  * without the frontend (the oracle, the reference runs) keeps the original's range: 0 */
 __attribute__((weak)) int ngp_view_obj_x(void) { return 0; }
+__attribute__((weak)) int ngp_view_boss_lo(void) { return 12; }
+__attribute__((weak)) int ngp_view_boss_hi(void) { return 148; }
+__attribute__((weak)) int ngp_view_boss_cam(void) { return 2; }
+__attribute__((weak)) void ngp_view_machine(unsigned o) { (void)o; }
 __attribute__((weak)) int ngp_view_obj_y(void) { return 0; }
 
 static t9_func_t *s_map;               /* cartridge address - 0x200000 -> converted function */

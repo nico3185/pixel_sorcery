@@ -62,7 +62,8 @@ help:
 	  'make all                       setup + prepare-roms + build-all + derived-all (each SKIPs what has no inputs)' \
 	  'make prepare-roms              Find your dumps in ROM_DIR by content, put them in ROMS, make the lock-on images' \
 	  'make build-all                 Every cartridge port whose ROM is in ROMS' \
-	  'make build TITLE=shk1          One port (title code or folder);  make check TITLE=..  also self-checks it' \
+	  'make build TITLE=shk1          One port (title code or folder)' \
+	  'make check TITLE=shk1          The same, then self-checked against the original' \
 	  'make play TITLE=shk1           Build if needed, then play' \
 	  'make derived-all               Every ROM/disc output below whose inputs are there' \
 	  '  make shk1-rom                SHK1 Genesis ROM (SH1 REV00 + SHK2)' \

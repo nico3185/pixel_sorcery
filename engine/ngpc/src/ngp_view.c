@@ -15,6 +15,7 @@
  * = (screen top + height * 32 - 152) / 8; fitted on the owner's session: 420/420 cells (NGP_VIEW_FIT=frame).
  * Not yet: sprites in the margins (the game culls them and wraps them at 8 bits: hooks, as the Mega Drive's
  * widescreen enemies). Checks: NGP_VIEW_SHOT=dir:N (a PNG every N frames), NGP_VIEW_PROBE=file (camera / scroll). */
+#include "ngpc/ngp_poll.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +57,7 @@ static int fdiv8(int v) { return v >= 0 ? v >> 3 : -((-v + 7) >> 3); }
 /* the value nearest `near` whose low byte is `lo` */
 static int snap(int near, uint8_t lo) { int v = (near & ~0xFF) | lo; if (v - near > 128) v -= 256; else if (near - v > 128) v += 256; return v; }
 static uint16_t rd16(k2ge_read_fn rd, uint32_t a) { return (uint16_t)(rd(a) | rd(a + 1) << 8); }
+#include "ngp_rooms.h"
 
 static void alloc_bufs(void)
 {
@@ -85,11 +87,28 @@ int ngp_view_w(void) { init(); return s_w; }
  * the level scene $39E41A as its third task (the title: $3E37C0). The level byte $49A8 and the camera keep their
  * values on the title after a game - they made the title count as play (owner's capture: Sonic's face sprites moved
  * to the corner as the HUD) */
-static bool in_level(void)
+static uint32_t scene(void)
 {
     uint16_t n = 0x401A;
     for (int i = 0; i < 2; i++) n = loadW(n + 6u);
-    return (loadL(n) & 0xFFFFFF) == 0x39E41A;
+    uint32_t s = loadL(n) & 0xFFFFFF;
+    if (s == 0x3D68EB) {                                  /* the rooms' own: a time trial's level is played behind it */
+        n = loadW(n + 6u);
+        if (!(n & 1) && n >= 0x4000 && n < 0x6FF0 && (loadL(n) & 0xFF0000) == 0x390000) return loadL(n) & 0xFFFFFF;
+    }
+    return s;
+}
+static bool in_level(void) { return scene() == 0x39E41A; }
+/* the level is still what the screen shows, though not played: a life lost, the act's end (scenes of their own, as genesis/k2direct.h's s_lvr),
+ * while plane 2 (its scroll registers sx, sy) stays at the camera's place */
+static bool level_shown(int camx, int camy, uint8_t sx, uint8_t sy)
+{
+    static const uint16_t t[] = { 0xE486, 0xE49E, 0xE4AB, 0xE4CA, 0xE4DF, 0xE534, 0xE6AA, 0xE6D3 };
+    uint32_t s = scene(); int dx = (int8_t)(sx - (uint8_t)camx), dy = (int8_t)(sy + (uint8_t)camy);
+    if (s == 0x39E41A) return true;
+    if (s >> 16 != 0x39 || dx < -16 || dx > 16 || dy < -16 || dy > 16) return false;
+    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) if (t[i] == (uint16_t)s) return true;
+    return false;
 }
 /* the game's pause: Option, when $49EA allows it, sets the pause menu's state $49EB ($FF: playing; $23BD7E). $4AA9,
  * used before, is $FF at many moments of play and in the demos (owner: "settings option appears randomly") */
@@ -106,6 +125,85 @@ static bool obj_on(void)
 }
 int ngp_view_obj_x(void) { init(); return obj_on() && s_ex > 64 ? s_ex - 64 + 16 : 0; }
 int ngp_view_obj_y(void) { init(); return obj_on() && s_ey > 64 ? s_ey - 64 + 16 : 0; }
+/* WIDESCREEN BOSSES (DISPLAY; NGP_WIDE_BOSSES=0 turns it off, =N: as with margins of N): a boss closes the camera's range ($507A-$507C) and the game then holds
+ * Sonic 12 pixels inside the Pocket's screen ($39C47E) - walls nobody sees in a larger view. There the limits move out by this many
+ * pixels, to 20 from the view's edges (recomp.json hooks at $39C496 / $39C49D). An arena: a range narrower than the screen that ends
+ * before the level's own end (its width - 224: where an act's goal stops the camera, which stays as it is); not Sky Chase (8), whose limits are its own;
+ * not Aero Base (9): Mecha Sonic never leaves the Pocket's screen, a player beside it would be safe for ever. The level's number in play: $67D2.
+ * Once the camera is let go he keeps his place, and it catches him up by 6 pixels a step instead of 2 (hooks at $39CA17-$39CA25), until he is
+ * within the Pocket's 12-148 (as the Mega Drive's: genesis/k2arena.h).
+ * It changes the game: a recorded session X.polls writes how far out, and from which poll, in X.bosses; its replays take it from
+ * there (none: 0, as every session before). The rest follows from the game's RAM. */
+#define ARENA_IN 20
+static int s_boss_on = -1;
+void ngp_view_set_bosses(bool on) { s_boss_on = on; }
+static bool arena(void)
+{
+    uint32_t d = loadL(0x508E) & 0xFFFFFF; int lo = loadW(0x507A), hi = loadW(0x507C);
+    return d >= 0x200000 && loadB(0x67D2) < 14 && loadB(0x67D2) != 8 && loadB(0x67D2) != 9 && lo > 64 && hi >= lo && hi - lo < K2GE_W && hi < loadW(d) * 32 - 224;
+}
+/* a boss's machine, plane 1: the game empties the plane when he is off the Pocket's screen ($3A07AD, $3A55E4: recomp.json's hooks, once a step while
+ * he lives) and, the last one's, the half that is out ($3A5541); in the margins all of him is drawn from his map: width, height, a word, the cells
+ * by rows; turned: from right to left ($23EC91) */
+static uint16_t s_mach; static long s_mach_at, s_now; static int s_mw, s_mh; static uint16_t s_mcell[32 * 32];
+void ngp_view_machine(unsigned o) { s_mach = (uint16_t)o; s_mach_at = s_now; }
+static bool mach_cells(void)
+{
+    bool last = loadB(0x67D2) == 12; uint8_t face = loadB(s_mach + 20u);
+    uint32_t m = last ? 0x623A : loadL((loadL(s_mach + 42u) & 0xFFFFFF) + 4u) & 0xFFFFFF;
+    if (last) face ^= loadB(s_mach + 41u);
+    s_mw = loadB(m); s_mh = loadB(m + 1);
+    if (!s_mw || !s_mh || s_mw > 32 || s_mh > 32) return false;
+    for (int r = 0; r < s_mh; r++) for (int c = 0; c < s_mw; c++) {
+        uint16_t e = loadW(m + 4u + (uint32_t)(r * s_mw + c) * 2u);
+        s_mcell[r * 32 + (face & 0x80 ? s_mw - 1 - c : c)] = face & 0x80 ? e ^ 0x8000 : e;
+    }
+    return true;
+}
+static int boss_out(void)                                 /* how far out the limits may go */
+{
+    static struct { long at; int e; } *ev; static int nev = -1; static FILE *rec; static int last;
+    init();
+    if (nev < 0) {
+        const char *r = getenv("PS_POLL_REPLAY"), *rs = getenv("PS_RESUME"), *w = getenv("PS_POLL_RECORD"); char p[1300]; size_t n;
+        if (!r || !*r) r = rs;
+        nev = 0;
+        const char *z = r ? strstr(r, ".polls") : NULL;
+        if (z) {
+            snprintf(p, sizeof p, "%.*s.bosses", (int)(z - r), r);
+            FILE *f = fopen(p, "r"); long at; int e;
+            while (f && fscanf(f, "%ld %d", &at, &e) == 2) { ev = realloc(ev, (size_t)(nev + 1) * sizeof *ev); ev[nev].at = at; ev[nev++].e = e; }
+            if (f) fclose(f);
+        }
+        n = w ? strlen(w) : 0;
+        if (n > 6 && !strcmp(w + n - 6, ".polls")) { snprintf(p, sizeof p, "%.*s.bosses", (int)(n - 6), w); rec = fopen(p, "w"); }
+    }
+    const char *force = getenv("NGP_WIDE_BOSSES"), *rp = getenv("PS_POLL_REPLAY"); int e = 0; long now = ngp_poll_index();
+    if (((rp && *rp) || ngp_poll_fast_forward()) && !(force && *force)) { for (int i = 0; i < nev && ev[i].at <= now; i++) e = ev[i].e; }
+    else {
+        int m = force && atoi(force) > 1 ? atoi(force) : s_ex;
+        if (s_boss_on < 0) s_boss_on = 1;
+        if (s_boss_on && !(force && *force == '0') && m > ARENA_IN) e = m - ARENA_IN;
+    }
+    if (rec && e != last) { fprintf(rec, "%ld %d\n", now, e); fflush(rec); }
+    last = e;
+    return e;
+}
+static int s_blo = 12, s_bhi = 148, s_bcam = 2;
+int ngp_view_boss_lo(void)                                  /* (the first asked for in a step) */
+{
+    int e = boss_out(), lo = 12, hi = 148, x = (int16_t)(loadW(0x671A) - loadW(0x506C));
+    s_bcam = 2;
+    if (e && arena()) { lo -= e; hi += e; }
+    else if (e) {                                           /* (16: more than he moves in a step) */
+        if (s_blo < 12 && x < 12 && x >= s_blo - 16) { lo = x < 12 - e ? 12 - e : x; s_bcam = 6; }
+        if (s_bhi > 148 && x > 148 && x <= s_bhi + 16) { hi = x > 148 + e ? 148 + e : x; s_bcam = 6; }
+    }
+    s_blo = lo; s_bhi = hi;
+    return lo;
+}
+int ngp_view_boss_hi(void) { return s_bhi; }
+int ngp_view_boss_cam(void) { return s_bcam; }
 int ngp_view_h(void) { init(); return s_h; }
 bool ngp_view_shown(void) { return s_shown; }
 const uint16_t *ngp_view_pixels(void) { return s_out; }
@@ -317,14 +415,15 @@ static void place_clouds(int top_limit)
 /* the frame: record what the original screen shows, then the view's layers around the chip's (f) */
 void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
 {
+    s_now = frame;
     init();
     s_shown = false;
     int camx = loadW(0x67BC), camy = loadW(0x67BE), lvl = loadB(0x49A8);
     if (s_probe)
-        fprintf(s_probe, "%ld cam %04X %04X lvl %02X p1 %02X %02X p2 %02X %02X swap %d player %04X %04X\n", frame,
+        fprintf(s_probe, "%ld cam %04X %04X lvl %02X p1 %02X %02X p2 %02X %02X swap %d player %04X %04X scene %06X\n", frame,
                 camx, camy, lvl, rd(0x8032), rd(0x8033), rd(0x8034), rd(0x8035), (rd(0x8030) & 0x80) != 0,
-                loadW(0x671A), loadW(0x671E));
-    bool mono = rd(0x87E2) != 0, active = in_level() && lvl < 14 && !mono;
+                loadW(0x671A), loadW(0x671E), (unsigned)scene());
+    bool mono = rd(0x87E2) != 0, active = lvl < 14 && !mono && level_shown(camx, camy, rd(0x8034), rd(0x8035));
     {   int key = (int)(loadL(0x508E) & 0xFFFFFF);         /* the level's map descriptor (the level byte stays 0 in demos) */
         if (key != s_level) { cache_clear(); s_level = key; } }
     int ox[3], oy[3];                                     /* world position of the screen's top-left, per plane */
@@ -332,10 +431,37 @@ void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
         ox[p] = snap(camx, rd(p == 1 ? 0x8032 : 0x8034));
         oy[p] = snap(-camy, rd(p == 1 ? 0x8033 : 0x8035));
     }
+    /* a boss's body may stand on a plane of its own, scrolled to follow him (the first boss: plane 1): in an arena, a plane that
+     * leaves the camera is his until the arena ends. Its map wraps at 256: ux, uy = the one copy that is him, followed from frame
+     * to frame and taken again from the screen whenever some of him is on it */
+    static bool own[3]; static int ux[3], uy[3];
+    bool body = s_mach && frame - s_mach_at >= 0 && frame - s_mach_at <= 4 && mach_cells();
+    bool ar = active && arena();
+    for (int p = 1; p <= 2; p++) {
+        bool away = abs(ox[p] - camx) > 24 || abs(oy[p] + camy) > 24;
+        if (!ar) { own[p] = false; continue; }
+        int lx = rd(p == 1 ? 0x8032 : 0x8034), ly = rd(p == 1 ? 0x8033 : 0x8035), used = 0, x0 = 0, y0 = 0; bool seen = false;
+        for (int c = 0; c < 1024; c++) {
+            uint16_t e = rd16(rd, (p == 1 ? 0x9000u : 0x9800u) + c * 2u), any = 0;
+            for (int k = 0; k < 8; k++) any |= rd16(rd, 0xA000 + (e & 0x1FFu) * 16u + k * 2u);
+            if (!any) continue;
+            used++;
+            int sx = ((c & 31) * 8 - lx) & 255, sy = ((c >> 5) * 8 - ly) & 255;
+            if (!seen && sx < K2GE_W && sy < K2GE_H) { seen = true; x0 = (c & 31) * 8 - sx; y0 = (c >> 5) * 8 - sy; }
+        }
+        if (!own[p]) { if (!(p == 1 && body) && (!away || used > 300)) continue; own[p] = true; ux[p] = lx; uy[p] = ly; }   /* (a full plane: scenery) */
+        ux[p] += (int8_t)(lx - ux[p]); uy[p] += (int8_t)(ly - uy[p]);
+        if (seen) { ux[p] = x0; uy[p] = y0; }
+        if (p == 1 && ar) {                               /* the game's own count of its place, 16 bits: the right one of the copies */
+            int w = (int16_t)loadW(0x5056), h = (int16_t)((int8_t)loadB(0x5086) - loadW(0x5058)), dx = (int8_t)(lx - w), dy = (int8_t)(ly - h);
+            if (abs(dx) <= 24 && abs(dy) <= 24) { ux[p] = w + dx; uy[p] = h + dy; }
+        }
+    }
     if (active) {                                         /* record the cells on screen */
         int wx0 = rd(0x8002), wy0 = rd(0x8003), ww = rd(0x8004), wh = rd(0x8005);
         if (wx0 == 0 && wy0 == 0 && ww >= K2GE_W && wh >= K2GE_H)
             for (int p = 1; p <= 2; p++) {
+                if (own[p]) continue;
                 uint32_t map = p == 1 ? 0x9000 : 0x9800;
                 for (int cy = fdiv8(oy[p]); cy <= fdiv8(oy[p] + K2GE_H - 1); cy++)
                     for (int cx = fdiv8(ox[p]); cx <= fdiv8(ox[p] + K2GE_W - 1); cx++)
@@ -383,7 +509,8 @@ void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
         uint16_t *L = s_lay[k];
         memset(L, 0, n * 2);
         if (!active) continue;
-        bool follows = active && abs(ox[p] - camx) <= 24 && abs(oy[p] + camy) <= 24;   /* give or take a shake / a frame */
+        if (own[p]) { ox[p] = ux[p]; oy[p] = uy[p]; }
+        bool follows = active && !own[p] && abs(ox[p] - camx) <= 24 && abs(oy[p] + camy) <= 24;   /* give or take a shake / a frame */
         uint32_t vram = p == 1 ? 0x9000u : 0x9800u;
         for (int y = 0; y < s_h; y++) {
             int sy = y - s_ey, wy = oy[p] + sy, cy = fdiv8(wy), row = wy - cy * 8;
@@ -395,8 +522,11 @@ void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
                 uint16_t e = 0; bool have = false;
                 if (follows) have = level_cell(p == 1 ? 1 : 0, cx, fdiv8(wy + M.lh), &e) || cache_get(p, cx, cy, &e);
                 if (!have) {                              /* never the screen repeated: only a background */
-                    if (follows || p != 2) continue;      /* scrolled on its own (parallax), made to tile */
+                    if (own[p] && p == 1 && body) { if (cx < 0 || cx >= s_mw || cy < 0 || cy >= s_mh) continue; e = s_mcell[cy * 32 + cx]; }
+                    else {
+                    if (own[p] ? cx < 0 || cx > 31 || cy < 0 || cy > 31 : follows || p != 2) continue;   /* scrolled on its own (parallax), made to tile; a boss: once */
                     e = rd16(rd, vram + ((((unsigned)cx & 31) + ((unsigned)cy & 31) * 32u) << 1));
+                    }
                 }
                 bool hf = e & 0x8000, vf = e & 0x4000;
                 uint16_t bits = rd16(rd, 0xA000 + (e & 0x1FFu) * 16u + (unsigned)(vf ? 7 - row : row) * 2u);
@@ -445,7 +575,10 @@ void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
         }
     }
     bool fullwin = rd(0x8002) == 0 && rd(0x8003) == 0 && rd(0x8004) >= K2GE_W && rd(0x8005) >= K2GE_H;
-    if (!active && fullwin) {   /* title, menus, act cards: the margins painted from the screen itself */
+    uint8_t so[4]; for (unsigned i = 0; i < 4; i++) so[i] = rd(0x8032 + i);
+    bool room = rm_scene(scene(), so, fullwin) && fullwin && !active;
+    if (room) for (int k = 0; k < 2; k++) rm_paint(rd, k ? 3 - back : back, !k, pal[k ? 3 - back : back], s_lay[k], k ? 5 : 3, s_w, s_h, s_ex, s_ey);
+    if (!active && !room && fullwin) {   /* title, menus, act cards: the margins painted from the screen itself */
         /* the background: the colour most of the screen's border shows */
         uint16_t cand[4] = { f->bg[0][0], f->bg[K2GE_H - 1][0], f->bg[0][K2GE_W - 1], f->bg[K2GE_H - 1][K2GE_W - 1] };
         int best = -1; uint16_t bc = bg;
@@ -527,7 +660,7 @@ void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
                 }
             }
     }
-    if (!active && fullwin && s_ex) {
+    if (!active && !room && fullwin && s_ex) {
         /* scenery pieces near the sides (the title's islands): front-plane clusters in the lower half within 64 px of
          * a side, at least 16x10, reflected across that side into the margin - the game's own pixels, redrawn every
          * frame (animated with it); the logo, "TM" and the menu do not qualify */
@@ -568,7 +701,7 @@ void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
                 }
             }
     }
-    if (!active && fullwin) {
+    if (!active && !room && fullwin) {
         /* the title's horizon (owner: "bottom clouds are cut"): the back plane's bottom band - its cloud bank and sea,
          * text-free (the menu line is sprites, the islands and copyright the front plane) - laid in the side margins
          * from the plane itself, mirrored at each screen edge (its art does not tile end to end), instead of the edge
@@ -641,7 +774,7 @@ void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
             s_lay[1][i] = b->depth ? (uint16_t)(b->c | b->depth << 12) : 0;
             s_lay[2][i] = s->depth ? (uint16_t)(s->c | s->depth << 12) : 0;
         }
-    if (!active && fullwin && s_ey) {
+    if (!active && !room && fullwin && s_ey) {
         /* below the screen: its last rows go on with their vertical period (the title's sea), side margins included */
         int base = s_ey + K2GE_H - 1, per = 0;
         for (int pp = 1; pp <= 16 && !per; pp++) {
@@ -826,18 +959,22 @@ void ngp_view_frame(long frame, k2ge_read_fn rd, const k2ge_frame *f)
      * corners, as far from them as on the screen (owner: "ring and counter info could be moved closer to edges") */
     /* also after the act (the capsule, the tally: no longer play, owner: "issues at level ends" - the HUD jumped
      * back to the screen's corner): while the HUD's own layout is up (sprites 0-9, priority 3, at its places) */
-    bool hud = active;
-    if (!hud) {
-        static const uint8_t hx[10] = { 8, 20, 8, 16, 24, 32, 8, 16, 24, 32 }, hy[10] = { 141, 141, 8, 8, 8, 8, 24, 24, 24, 24 };
-        hud = true;                                   /* (the act's end runs its own scene: in_level() is false) */
-        for (int i = 0; i < 10 && hud; i++)
-            hud = ((rd16(rd, 0x8800 + i * 4u) >> 11) & 3) == 3 && rd(0x8802 + i * 4u) == hx[i] && rd(0x8803 + i * 4u) == hy[i];
+    int hud = 0;                                          /* its sprites, the first ones: 10, a time trial's 11 */
+    {
+        static const uint8_t hx[2][11] = { { 8, 20, 8, 16, 24, 32, 8, 16, 24, 32 }, { 56, 48, 40, 32, 24, 16, 8, 8, 16, 24, 32 } },
+                             hy[2][11] = { { 141, 141, 8, 8, 8, 8, 24, 24, 24, 24 }, { 8, 8, 8, 8, 8, 8, 8, 24, 24, 24, 24 } };
+        for (int k = 1; k >= 0 && !hud; k--) {            /* (the act's end runs its own scene: in_level() is false) */
+            hud = 10 + k;
+            for (int i = 0; i < 10 + k && hud; i++)
+                if (((rd16(rd, 0x8800 + i * 4u) >> 11) & 3) != 3 || rd(0x8802 + i * 4u) != hx[k][i] || rd(0x8803 + i * 4u) != hy[k][i]) hud = 0;
+        }
+        if (!hud && active && in_level()) hud = 10;
     }
     if (hud && (s_ex || s_ey))
         for (int sy = 0; sy < K2GE_H; sy++)
             for (int sx = 0; sx < K2GE_W; sx++) {
                 const k2ge_px *sp = &f->spr[sy][sx];
-                if (sp->depth != 6 || sp->spr >= 10) continue;
+                if (sp->depth != 6 || sp->spr >= hud) continue;
                 size_t i = (size_t)(sy + s_ey) * s_w + (size_t)(sx + s_ex);
                 int ty = sy < K2GE_H / 2 ? sy : sy + 2 * s_ey;
                 s_lay[2][i] = 0;

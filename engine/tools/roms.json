@@ -1,5 +1,5 @@
 {
-  "_comment": "The dumps each title is recompiled from, recognised in any folder by content (build_ui.py): serial = the cartridge header at $180 (serial2: the locked-on cartridge's at $200180), sha1 = the exact dump the port is verified against. file: its name in ../roms, where play.sh, launch.sh and the build expect it. lockon: made by lockon.py from SHK and a second cartridge (patch: SHK2's patch chip); made: built by our own tool from other dumps. disc: a Mega CD disc, a .cue whose data track's header (at $180) has one of these serials (one per region); sha1: the data tracks', linked under file's folder.",
+  "_comment": "The dumps each title is recompiled from, recognised in any folder by content (build_ui.py): serial = the cartridge header at $180 (serial2: the locked-on cartridge's at $200180), sha1 = the exact dump the port is verified against. file: its name in ../roms, where play.sh, launch.sh and the build expect it. lockon: made by lockon.py from SHK and a second cartridge (patch: SHK2's patch chip); made: built by our own tool from other dumps. disc: a Mega CD disc, a .cue whose data track's header (at $180) has one of these serials (one per region); sha1: the data tracks', linked under file's folder. same: another port made of the same dump.",
   "sh1":                {"file": "sh1.bin",          "serial": "GM 00001009-00", "size": 524288,  "sha1": "6ddb7de1e17e7f6cdb88927bd906352030daa194"},
   "sh2":                {"file": "sh2.bin",          "serial": "GM 00001051-01", "size": 1048576, "sha1": "8bca5dcef1af3e00098666fd892dc1c2a76333f9"},
   "_scd_bios": {"_comment": "Mega CD Model 1 BIOS dumps the native Mega CD is verified with (build_ui.py installs one per region; other dumps of the right region are taken when none of these is found)", "jp": "4846f448160059a7da0215a5df12ca160f26dd69", "eu": "f891e0ea651e2232af0c5c4cb46a0cae2ee8f356", "us": "f4f315adcef9b8feb0364c21ab7f0eaf5457f3ed"},
@@ -10,6 +10,8 @@
   "shk2":                  {"file": "shk_sh2.bin",    "serial": "GM MK-1563 -00", "serial2": "GM 00001051-01", "size": 3407872, "sha1": "6cd0537a3aee0e012bb86d5837ddff9342595004", "lockon": ["shk", "sh2"], "patch": "shk2_patch"},
   "shk2_patch":            {"file": "shk2_patch.bin",      "size": 262144,  "sha1": "70429f1d80503a0632f603bf762fe0bbaa881d22", "part": true},
   "shk1":               {"file": "shk1.bin",         "made": ["sh1", "shk2"]},
+  "shp":           {"file": "shp.ngc",     "size": 2097152, "sha1": "3fe15d4374c4ca073aa0393fcfcad0055bd345ab"},
+  "shc-sms":            {"file": "shc-sms-sms.sms",  "size": 524288,  "sha1": "f64c8eea26a103582f09831c3e02c6045a6aff94"},
   "coi":    {"file": "coi.md",           "serial": "Gk 00001015-00", "size": 524288,  "sha1": "4ac3687634a5acc55ac7f156c6de9749158713e4"},
   "qs":             {"file": "qs.md",        "serial": "GM 00004054-00", "size": 524288,  "sha1": "3acacac6c20d9b5f9ddeacb82b82b3039c4e2485"},
   "qs-r1":       {"file": "qs_r1.bin", "serial": "GM 00004054-01", "size": 1310720, "sha1": "1b1421f57669e149ccced2d751a6de83ca941932"},

@@ -111,6 +111,7 @@ if (( check )); then
   print "regenerate, build, self-check: $par titles at once, $each cores each"
   pids=()
   for t in $titles; do
+    [[ -n ${result[$t]:-} ]] && continue
     [[ -n ${rom[$t]} ]] || { result[$t]="no ROM"; continue; }
     if own_gen $t; then                          # SHP, SHC-SMS: their consoles' own self-checks
       case $t in
@@ -145,6 +146,7 @@ else
   }
   running=0
   for t in $titles; do
+    [[ -n ${result[$t]:-} ]] && continue
     [[ -n ${rom[$t]} ]] || { result[$t]="no ROM"; continue; }
     gen $t &
     (( ++running >= jobs )) && { wait; running=0; }

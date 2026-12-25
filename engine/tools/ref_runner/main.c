@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <SDL.h>
 
 #include "shared.h"
@@ -29,6 +30,22 @@ static uint8_t *s_state; static size_t s_state_len;
 static uint16_t *s_play; static long s_play_n, s_play_cap;
 #define REW_N 64                                     /* one state per second, the last minute */
 static uint8_t *s_rew[REW_N]; static long s_rew_play[REW_N]; static int s_rew_head, s_rew_count;
+
+#ifdef REF_EMBEDDED
+#include "genrecomp/ps_menu.h"
+uint8_t *ps_hw_sram(bool *there) { if (there) *there = sram.on; return sram.sram; }      /* ps_menu.c: the core's save memory */
+/* a title's own player: the cartridge is in the program (cartridge.S), the file named on the
+ * command line - the dump it was built from - is not read. load_rom wants a file: one for the moment of the load */
+extern const uint8_t ref_cartridge[], ref_cartridge_end[];
+static int cartridge_file(char *path, size_t n) {
+    const char *t = getenv("TMPDIR"); if (!t || !*t) t = getenv("TEMP"); if (!t || !*t) t = "/tmp";
+    snprintf(path, n, "%s/ref_cartridge_%lx.bin", t, (unsigned long)time(NULL) ^ (unsigned long)(uintptr_t)&path);
+    FILE *f = fopen(path, "wbx"); if (!f) return 0;
+    size_t len = (size_t)(ref_cartridge_end - ref_cartridge), w = fwrite(ref_cartridge, 1, len, f);
+    if (fclose(f) || w != len) { remove(path); return 0; }
+    return 1;
+}
+#endif
 
 void ps_megacd_bios(void); void ps_megacd_brm(bool load_files, bool save);
 
@@ -149,12 +166,18 @@ int main(int argc, char *argv[]) {
     s_badread = getenv("PS_BADREAD") != NULL;
     s_spmin_on = getenv("PS_SPMIN") != NULL;
 #endif
+#ifdef REF_EMBEDDED
+    static char path[MAXPATHLEN];
+    if (!cartridge_file(path, sizeof path)) { fprintf(stderr, "cannot write the cartridge to the temporary folder\n"); return 1; }
+    if (!genrecomp_init(REF_EMBEDDED, 3)) { remove(path); return 1; }
+#else
     if (argc < 2) {
         fprintf(stderr, "usage: genrecomp_ref [--headless] [--record out.mp4] "
                         "[--frames N] [--press F:BTN[:LEN]] [--ram-dump DIR:EVERY] rom.gen\n");
         return 1;
     }
     if (!genrecomp_init("genrecomp reference", 3)) return 1;
+#endif
     { const char *e = getenv("PS_SLOTCENSUS"); if (e && *e) { s_census = fopen(e, "w"); atexit(census_write); }
       if ((e = getenv("PS_CENSUS_SKIP"))) sscanf(e, "%x-%x", &s_skip_lo, &s_skip_hi);
       if ((e = getenv("PS_CENSUS_ZONE"))) s_zone_addr = (unsigned)strtol(e, NULL, 16) & 0xFFFF;
@@ -162,17 +185,25 @@ int main(int argc, char *argv[]) {
 
     /* Not genrecomp_load_rom: that stubs Z80 bus control for recompiled
      * code, and the reference must run the untouched hardware. */
+#ifdef REF_EMBEDDED
+    int loaded = load_rom(path); remove(path);
+    if (!loaded) { fprintf(stderr, "the cartridge does not load\n"); return 1; }
+#else
     ps_megacd_bios();                                  /* Mega CD discs: .cue/.iso/.chd */
     char path[MAXPATHLEN];
     strncpy(path, argv[1], sizeof(path) - 1);
     path[sizeof(path) - 1] = 0;
     { void ps_60hz(const char *); ps_60hz(path); }   /* discs: their region's BIOS, 60 Hz (as genrecomp) */
     if (!load_rom(path)) { fprintf(stderr, "ref: cannot load %s\n", argv[1]); return 1; }
+#endif
     audio_init(44100, 0);
     input.system[0] = SYSTEM_GAMEPAD;  /* before system_init: io_init binds ports */
     input.system[1] = SYSTEM_GAMEPAD;
     system_init();
     system_reset();
+#ifdef REF_EMBEDDED
+    ps_menu_set_title(REF_SAVES);                      /* its battery save memory: from <title>/save.srm (ps_menu.c) */
+#endif
     ps_megacd_brm(!platform_is_headless(), false);
     const char *patch = getenv("GENRECOMP_PATCH");
     for (const char *q = patch; q && *q; ) {                /* GPGX keeps the ROM word-swapped */
@@ -190,6 +221,9 @@ int main(int argc, char *argv[]) {
         fclose(f);
         state_load(s_state);
         printf("ref: from %s (R rewinds to it)\n", st);
+    } else if (getenv("GENRECOMP_PLAY_OUT")) {   /* from power-on: record, R and Backspace work too */
+        s_state = malloc(STATE_SIZE);
+        s_state_len = state_save(s_state);
     }
 
     static uint8_t present[GEN_RENDER_WIDTH * GEN_RENDER_HEIGHT * 4];
@@ -259,6 +293,7 @@ int main(int argc, char *argv[]) {
         }
         {   /* PS_WAV_OUT=FILE: the sound (44.1 kHz stereo, 16-bit) for recordings */
             int ns = audio_update(audio);
+            if (ns > 0) platform_queue_audio(audio, ns);          /* the speakers (nothing when headless) */
             static FILE *wf; static int init; static long bytes;
             if (!init) { init = 1; const char *w = getenv("PS_WAV_OUT"); if (w && *w && (wf = fopen(w, "wb"))) fwrite("RIFF\0\0\0\0WAVEfmt \x10\0\0\0\1\0\2\0\x44\xAC\0\0\x10\xB1\2\0\4\0\x10\0data\0\0\0\0", 1, 44, wf); }
             if (wf && ns > 0) {
@@ -322,6 +357,9 @@ int main(int argc, char *argv[]) {
             if (zn++ == zat) { FILE *f = fopen(zf, "wb"); if (f) { fwrite(zram, 1, 0x2000, f); fclose(f); } }
         }
         if (s_census) census_frame();
+#ifdef REF_EMBEDDED
+        ps_menu_frame_pokes();                         /* (back to it, within a second of a change) */
+#endif
         platform_present_frame(present);
         platform_frame_sync();
     }

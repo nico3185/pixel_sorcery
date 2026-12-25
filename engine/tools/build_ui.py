@@ -26,7 +26,7 @@ if os.name == 'nt' or not os.path.exists(PY):           # Windows: bin/python is
     PY = sys.executable                                  # cannot start; the engine's own Python (MinGW) is the same
 CAT = {k: v for k, v in json.load(open(os.path.join(TOOLS, 'roms.json'))).items() if not k.startswith('_')}
 PREFS = os.path.expanduser('~/Library/Application Support/PixelSorcery/build_ui.json')
-EXTS = ('.bin', '.md', '.gen', '.68k', '.sgd')
+EXTS = ('.bin', '.md', '.gen', '.68k', '.sgd', '.ngc', '.ngp', '.sms')
 
 
 # without Genesis Plus GX's sources (the Mac app's tree) only native ports build: no self-check,
@@ -263,6 +263,8 @@ def rom_plan(found):
         else:
             miss = [x for x in parts if not have(x)]
             plan[k] = ('missing', ('needs ' + ', '.join(miss)) if miss else '')
+    for k, e in CAT.items():                                   # another port made of the same dump
+        if e.get('same'): plan[k] = plan[e['same']]
     return plan
 
 
@@ -272,7 +274,7 @@ def prepare(plan, log):
     bad = []
     install_bios(log)                                          # the Mega CD BIOS for disc titles
     for k, (st, d) in plan.items():
-        if st == 'link':
+        if st == 'link' and not CAT[k].get('same'):
             dst = os.path.join(ROMS, CAT[k]['file'])
             if os.path.lexists(dst): os.rename(dst, dst + '.old')
             if CAT[k].get('disc'):                               # a disc: its folder, file by file
