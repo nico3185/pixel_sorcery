@@ -36,6 +36,24 @@ static uint32_t fnv(const uint8_t *p, size_t n)
 static unsigned rw(unsigned a) { return RAMB(a) | RAMB(a + 1) << 8; }          /* little endian */
 static void ww(unsigned a, unsigned v) { RAMB(a) = v & 0xFF; RAMB(a + 1) = (v >> 8) & 0xFF; }
 
+/* PS_TELE_PATH=PLX,PLY,STEP,FROM;X,Y;X,Y...: from poll FROM the player (words at PLX, PLY) is carried through each point in turn, STEP pixels a poll
+ * at most each way, then left to play: a boss at a level's end, with all that is loaded on the way there. PS_TELE_LOG: when */
+static void path(long n)
+{
+    static int np = -1, at; static unsigned px, py; static int st, wx[96], wy[96]; static long from;
+    if (np < 0) { np = 0; const char *e = getenv("PS_TELE_PATH");
+        if (e && sscanf(e, "%x,%x,%d,%ld", &px, &py, &st, &from) == 4)
+            while ((e = strchr(e, ';')) && np < 96 && sscanf(++e, "%d,%d", &wx[np], &wy[np]) == 2) np++; }
+    if (at >= np || n < from) return;
+    static int x, y; static long l = -2;
+    if (l != n - 1) { x = (int16_t)rw(px); y = (int16_t)rw(py); }
+    l = n;
+    int dx = wx[at] - x, dy = wy[at] - y;
+    x += dx > st ? st : dx < -st ? -st : dx; y += dy > st ? st : dy < -st ? -st : dy;
+    ww(px, (unsigned)x); ww(py, (unsigned)y);
+    if (x == wx[at] && y == wy[at]) { at++; if (getenv("PS_TELE_LOG")) fprintf(stderr, "path: point %d at poll %ld\n", at, n); }
+}
+
 /* PS_TELEPORT=PLX,PLY,CAMX,CAMY,MAXX,MAXY,EVERY,SEED[,FROM[,LEVELB]]: from poll FROM, every EVERY polls the player
  * (words at PLX, PLY) and the camera (CAMX, CAMY) go to a random spot of the act whose extent is the words at MAXX,
  * MAXY (the camera's limits) - code that only places far along a level run, for coverage (teleport_cover.py).
@@ -51,11 +69,21 @@ static void teleport(long n)
      * whose collision map follows the player block by block sees a fast walk, not a jump */
     static int glide = -1, gdx, gdy;
     if (glide < 0) { const char *e = getenv("PS_TELE_GLIDE"); glide = e ? atoi(e) : 0; }
+    /* PS_TELE_CALM=N: no hop while the camera's last jump (over 32 pixels a poll: a level begins, again after a death) is less than
+     * N polls ago - one that is due waits, one under way is dropped: the title's opening of a level is what a player sees */
+    static int calm = -1, due; static unsigned lx, ly; static long cj;
+    if (calm < 0) { const char *e = getenv("PS_TELE_CALM"); calm = e ? atoi(e) : 0; lx = rw(cx); ly = rw(cy); cj = n; }
+    if (calm) {
+        int ax = (int16_t)(rw(cx) - lx), ay = (int16_t)(rw(cy) - ly); lx = rw(cx); ly = rw(cy);
+        if (ax > 32 || ax < -32 || ay > 32 || ay < -32) { cj = n; gdx = gdy = 0; }
+    }
     if (glide > 0 && (gdx || gdy)) {
         int sx = gdx > glide ? glide : gdx < -glide ? -glide : gdx, sy = gdy > glide ? glide : gdy < -glide ? -glide : gdy;
         ww(px, rw(px) + sx); ww(py, rw(py) + sy); gdx -= sx; gdy -= sy;
     }
-    if ((n - from) % ev) return;
+    if ((n - from) % ev && !due) return;
+    if (calm && n - cj < calm) { due = 1; return; }
+    due = 0;
     if (lvb && !RAMB(lvb)) return;
     /* MAXX/MAXY below $4000 (not RAM): the extent itself, in pixels (a title whose limits are not found yet) */
     unsigned cmx = mx < 0x4000 ? mx : rw(mx), cmy = my < 0x4000 ? my : rw(my);
@@ -124,7 +152,7 @@ int ngp_poll(uint8_t *pad)
                 q = strchr(q, ','); if (q) q++; } }
         for (int i = 0; i < np; i++) if (pp[i] == n) RAMB(pa[i]) = pv[i] & 0xFF;
     }
-    teleport(n);
+    teleport(n); path(n);
     uint8_t v = 0;
     if (s_play && (s_resume_n < 0 || n < s_resume_n)) v = n < s_play_n ? s_play[n] : 0;
     else if (s_live) v = s_live();

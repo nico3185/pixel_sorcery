@@ -41,8 +41,9 @@ case $game in
     # and the disc holds Mushroom Hill 1 alone, which has no room left for the demo's data: the title stays up)
   sh3k)                                       # SHK's code + SH3 locked on ($200000-$3FFFFF)
     rom=${ROM:-$root/../roms/sh3k.bin}; starts=(400 700 1000)
-    patches=(344=72006000014C4E71 C32A=4E714E714E714E71 C342=4E714E714E714E71 C38A=4E714E714E714E71 C3AE=4E714E714E714E71 20B63C=4E714E714E714E71 484=0080 33C=3F3F)
-    dmaq=1588; mainloop=4B6; modetab=4C6; llb=91F0C
+    patches=(344=72006000014C4E71 C32A=4E714E714E714E71 C342=4E714E714E714E71 C38A=4E714E714E714E71 C3AE=4E714E714E714E71 20B63C=4E714E714E714E71 484=0080 33C=3F3F
+             41F8=4E714E71 53BE=4E714E71)       # no attract demo, as SHK's: Hydrocity's is not on the disc, Angel Island's hung in its
+    dmaq=1588; mainloop=4B6; modetab=4C6; llb=91F0C   # opening (the title left alone for 15 s stopped the disc)
     artfix=(--fixed 100000-120000=0A0000 --fixed 320000-338000=0E0000      # art only DMA reads: banks 2, 3
             --fixed 18BB00-18C800=0F8000 --fixed 2A2900-2A3600=0F8D00 --fixed 383700-387400=0F9A00)
     rigid=(--rigid 367300-367E00)

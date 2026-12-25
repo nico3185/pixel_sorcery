@@ -310,9 +310,21 @@ def main():
     scanned = 0
     if '--scan-tables' in args:                   # longwords in data naming an offset table
         skip = ran_bytes if executed else code_bytes   # with evidence: data inside code areas too
+        # not a table's address either: a long inside 1 KB or more read without a gap (packed art, a stream: SH3K' title at $34F6A0 - $3509D6 rewritten, the picture was garbage from there on; a pointer table so read is
+        # in the evidence's pointers) or in a --keep range (art)
+        stream, a_ = bytearray(n), 0
+        while a_ < n:
+            if not (readdata[a_ >> 3] >> (a_ & 7) & 1): a_ += 1; continue
+            e_ = a_
+            while e_ < n and readdata[e_ >> 3] >> (e_ & 7) & 1: e_ += 1
+            if e_ - a_ >= 0x400: stream[a_:e_] = b'\1' * (e_ - a_)
+            a_ = e_
+        for lo, hi in keep: stream[lo:hi] = b'\1' * (hi - lo)
         for lo, hi, _ in regions:                 # (an object's attribute block: mappings, art)
             for p in range(lo + (lo & 1), hi - 3, 2):
                 if p in skip or data[p:p + 4] != rom.data[p:p + 4]:
+                    continue
+                if stream[p] and stream[p + 3] and p not in ptrs:
                     continue
                 v = int.from_bytes(rom.data[p:p + 4], 'big')
                 # a long the runs read whose target they never read is data, not a table's address: SHK's Knuckles

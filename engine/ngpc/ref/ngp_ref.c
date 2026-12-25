@@ -9,6 +9,10 @@
  *   NGP_ITRACE=file:N   the first N instructions: "pc cycles sr xwa xbc xde xhl xix xiy xiz xsp" (registers after)
  *   NGP_ITRACE_FROM=K   start the instruction trace at instruction K
  *   NGP_Z80PCS=file     the Z80's executed-code map (sound CPU), "PC count"
+ *   NGP_RAMLOG=file     the work RAM ($4000-$6FFF) at each poll, 12 KB each
+ *   NGP_VRAMLOG=file    the K2GE's memory at each poll, 12,608 bytes: the maps ($9000-$9FFF), the characters ($A000-$BFFF), the sprites and their palettes
+ *   NGP_RAWLOG=file     the screen at each frame's end, 160x152 pixels of 16 bits (RGB 565), the host's order
+ *   NGP_K2LOG=file      the K2GE's registers ($8000-$803F, $8118) and colours changed while a line of the screen is drawn: "frame line pc address old new"
  * No BIOS image is used: the core's HLE BIOS (bios.c, biosHLE.c) answers the system calls.
  */
 #include <stdio.h>
@@ -105,11 +109,16 @@ int main(int argc, char **argv)
     }
 
     if ((e = getenv("NGP_FLOW")) && *e) flowf = fopen(e, "w");
+    FILE *k2f = (e = getenv("NGP_K2LOG")) && *e ? fopen(e, "w") : NULL; static uint8_t k2r[0x40], k2c[0x200];
+    FILE *rlf = (e = getenv("NGP_RAMLOG")) && *e ? fopen(e, "wb") : NULL, *rwf = (e = getenv("NGP_RAWLOG")) && *e ? fopen(e, "wb") : NULL;
+    FILE *vlf = (e = getenv("NGP_VRAMLOG")) && *e ? fopen(e, "wb") : NULL;
     ngp_poll_init(CPUExRAM);
     extern int32_t ngp_z80_runtime;
 #define z80_runtime ngp_z80_runtime
     for (long fr = 0; fr < frames; fr++) {
         uint8_t pad;
+        if (rlf) fwrite(CPUExRAM, 1, 0x3000, rlf);
+        if (vlf) { fwrite(NGPGfx->ScrollVRAM, 1, 0x1000, vlf); fwrite(NGPGfx->CharacterRAM, 1, 0x2000, vlf); fwrite(NGPGfx->SpriteVRAM, 1, 0x100, vlf); fwrite(NGPGfx->SpriteVRAMColor, 1, 0x40, vlf); }
         if (!ngp_poll(&pad)) break;
         storeB(0x6F82, pad);
         ngpc_soundTS = 0;
@@ -129,6 +138,18 @@ int main(int argc, char **argv)
                         gprBank[(sr >> 8) & 3][0], gprBank[(sr >> 8) & 3][1], gprBank[(sr >> 8) & 3][2],
                         gprBank[(sr >> 8) & 3][3], gpr[0], gpr[1], gpr[2], gpr[3]);
             it_i++;
+            if (k2f) {
+                static const uint8_t rg[] = { 0x02, 0x03, 0x04, 0x05, 0x12, 0x20, 0x21, 0x30, 0x32, 0x33, 0x34, 0x35 };
+                extern int32_t ngpc_soundTS; const int ln = NGPGfx->raster_line;
+                for (unsigned i = 0; i < sizeof rg; i++) {
+                    uint8_t v = ngpgfx_read8(NGPGfx, 0x8000u + rg[i]);
+                    if (v != k2r[rg[i]]) { if (ln < 152) fprintf(k2f, "%ld %d %06X %04X %02X %02X\n", fr, ln, at, 0x8000 + rg[i], k2r[rg[i]], v); k2r[rg[i]] = v; }
+                }
+                if (memcmp(k2c, NGPGfx->ColorPaletteRAM, sizeof k2c)) {
+                    if (ln < 152) { int a0 = -1, a1 = 0; for (int i = 0; i < 0x200; i++) if (k2c[i] != NGPGfx->ColorPaletteRAM[i]) { if (a0 < 0) a0 = i; a1 = i; } fprintf(k2f, "%ld %d %06X colours %03X-%03X\n", fr, ln, at, a0, a1); }
+                    memcpy(k2c, NGPGfx->ColorPaletteRAM, sizeof k2c);
+                }
+            }
             uint32_t post = pc & 0xFFFFFF;
             if (flowf) {
                 uint8_t op = loadB(at);   /* the destination group (B0-BF, F0-F5) holds JP/CALL cc,(mem): any length */
@@ -147,8 +168,12 @@ int main(int argc, char **argv)
         } while (!done);
         { static int16_t sb[0x4000]; MDFNNGPCSOUND_Flush(sb, 0x2000); }
         ngp_poll_frame(surf.pixels, surf.pitch);
+        if (rwf) fwrite(surf.pixels, 2, 160 * 152, rwf);
     }
     ngp_poll_done();
+    if (rlf) fclose(rlf);
+    if (rwf) fclose(rwf);
+    if (vlf) fclose(vlf);
     if (flowf) fclose(flowf);
     if (pcf) {
         long n = 0;

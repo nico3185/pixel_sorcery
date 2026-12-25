@@ -112,7 +112,7 @@ dmaqueue:
 | moved: cartridge ranges this image holds elsewhere (relocated data the game DMAs from an address it builds as
 | base + offset, so the queue gets the cartridge's: SHK's $172B00 art, in Word RAM on the disc - from $172E86 the
 | VDP read the program RAM's mirror and Knuckles' slide frames were noise). LO, HI, NEW: into Word RAM or the
-| $020000 window (bank 1)
+| $020000 window (bank 1), or art kept in bank 2 or 3 by its virtual address ($0A0000-$0BFFFF, $0E0000-$0FFFFF: SH3K' $383700 art at $0F9A00 - sent as it was, Knuckles in Angel Island 1's opening was noise)
 7:	lea	moved(%pc), %a2
 8:	move.l	(%a2)+, %d3
 	beq.s	5f
@@ -126,6 +126,16 @@ dmaqueue:
 	add.l	%d6, %d1
 	cmpi.l	#0x200000, %d1
 	bhs.s	3b
+	.ifdef	MOVED                           | (no list, nothing to move: SH2's helpers have no room for it)
+	cmpi.l	#0x0A0000, %d1
+	blo.s	5f
+	move.b	#0x80, %d2
+	subi.l	#0x080000, %d1                  | bank 2: into the window
+	cmpi.l	#0x040000, %d1
+	blo.s	5f
+	move.b	#0xC0, %d2
+	subi.l	#0x040000, %d1                  | bank 3
+	.endif
 5:	move.b	%d2, 0xA12003
 	move.w	(%a1)+, (%a5)                   | length
 	move.w	(%a1)+, (%a5)

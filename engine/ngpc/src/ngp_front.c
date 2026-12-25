@@ -115,6 +115,8 @@ int ngp_view_w(void); int ngp_view_h(void); const uint16_t *ngp_view_pixels(void
 bool ngp_view_shown(void); const uint16_t *ngp_view_bg(void); const uint16_t *ngp_view_layer(int i);
 static int s_wobj = 1;                                   /* WIDESCREEN ENEMIES: on unless set off */
 static void wobj_changed(void) { void ngp_view_set_objects(bool on); ngp_view_set_objects(s_wobj != 0); }
+static int s_wboss = 1;                                  /* WIDESCREEN BOSSES: on unless set off */
+static void wboss_changed(void) { void ngp_view_set_bosses(bool on); ngp_view_set_bosses(s_wboss != 0); }
 /* DISPLAY > ASPECT RATIO and ZOOM: the view around the chip's 160x152 (ngp_view.c), the level drawn from the game's
  * map; ZOOM is the view's height (152 lines at 1X), ASPECT RATIO its shape (ORIGINAL: the screen's 160:152) */
 static const char *const k_aspect_names[] = { "ORIGINAL", "4:3", "16:10", "16:9", "21:9" };
@@ -250,6 +252,7 @@ int ngp_front_init(int argc, char **argv, const char *title)
     ps_menu_add_choice("ASPECT RATIO", "ngp_aspect", k_aspect_names, 5, &s_aspect, view_changed);
     ps_menu_add_choice("ZOOM", "ngp_zoom", k_zoom_names, 4, &s_zoom, view_changed);
     ps_menu_add_choice("WIDESCREEN ENEMIES", "ngp_wide_objects", k_off_on, 2, &s_wobj, wobj_changed);
+    if (!strcmp(title, "shp")) ps_menu_add_choice("WIDESCREEN BOSSES", "ngp_wide_bosses", k_off_on, 2, &s_wboss, wboss_changed);
     ps_menu_add_choice("VIDEO", "ngp_video", k_video_names, 2, &s_video, video_changed);
     ps_menu_add_choice("UPSCALER", "ngp_upscaler", k_up_names, 3, &s_up, NULL);
     ps_menu_add_choice("SCALE", "ngp_scale", k_scale_names, 5, &s_scale, NULL);
